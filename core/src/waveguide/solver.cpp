@@ -1,4 +1,4 @@
-// Exact multimodal solve at one frequency bin (MODEL §4.2).
+// Exact multimodal solve at one angular frequency (MODEL §4.2).
 //
 // Affine impedance relations P = Z·U + Q at the front face of each section, marched backward from the aperture
 // (Zorumski termination), then the flows are marched forward from the flattened cap, whose flow is the radiator
@@ -22,7 +22,18 @@ CMat scaleRows(const std::vector<cplx>& s, const CMat& X) {
     return R;
 }
 
-// Per-section modal quantities at the bin (MODEL §4.2): k_m, Z_c,m = ρω/(k_m S), and the trig terms of the
+// B⁻¹ of the contracting junction at plane p for duct-mode count N: the cached inverse when N is a segment count
+// (frontpath.cpp), otherwise inverted into `scratch`.
+const CMat& contractingInverse(const FrontPath::Impl& I, int N, std::size_t p, CMat& scratch) {
+    const std::size_t n = static_cast<std::size_t>(N);
+    if (n < I.contractingInv.size() && p < I.contractingInv[n].size() && I.contractingInv[n][p].rows() == N) {
+        return I.contractingInv[n][p];
+    }
+    scratch = I.planes[p].M.topLeftCorner(N, N).inverse();
+    return scratch;
+}
+
+// Per-section modal quantities at the frequency (MODEL §4.2): k_m, Z_c,m = ρω/(k_m S), and the trig terms of the
 // uniform section of length L. Only the plane mode carries the Kirchhoff visco-thermal correction (see report).
 struct SectionModes {
     std::vector<cplx> C, Sn, Zc;  // cos(k_m L), sin(k_m L), Z_c,m
@@ -77,34 +88,46 @@ void backRelation(const SectionModes& sm, const CMat& Zf, const CMat& Qf, CMat& 
     Qb = scaleRows(C, Qf) - Zb * scaleRows(jSZi, Qf);
 }
 
-// Inverse of the two-port junction matrix when the wide side is the front (contracting) — see junction.cpp.
-CMat topLeft(const CMat& M, int N) { return M.topLeftCorner(N, N); }
+// Index of the stair-case section containing a point (−1 if outside).
+int findSection(const FrontPath::Impl& I, const Vec3& pLocal) {
+    const double r = std::hypot(pLocal.x, pLocal.y);
+    for (std::size_t i = 0; i < I.wall.sections.size(); ++i) {
+        const Section& sec = I.wall.sections[i];
+        if (sec.z1 > sec.z0 && pLocal.z >= sec.z0 && pLocal.z <= sec.z1 && r <= sec.R) return static_cast<int>(i);
+    }
+    return -1;
+}
 
 }  // namespace
 
-int modesAtBin(const FrontPath::Impl& I, std::size_t bin) {
-    const double k = I.grid.omega(bin) / I.air.c;
+int modesAtOmega(const FrontPath::Impl& I, double omega) {
+    // MODEL §4.2: N_b = all propagating modes plus extraEvanescent, capped at Nmax. The count steps at each duct
+    // cutoff α_m c/(2π R_max), and the exact solution jumps there (3.8 dB in T00 at 6381 Hz on the default cabinet).
+    // Anchors are therefore computed and interpolated one constant-count segment at a time (frontpath.cpp).
+    // A fixed count at Nmax was rejected: its high evanescent modes give e^{γL} growth in the back-march
+    // (cylinder ka ≈ 0.4 gives ~1e8 % error; see the report).
+    const double k = omega / I.air.c;
     double Rmax = 0.0;
     for (const Section& s : I.wall.sections) Rmax = std::max(Rmax, s.R);
     int prop = 0;
     for (int m = 0; m < I.Nmax; ++m) {
         if (I.alpha[static_cast<std::size_t>(m)] < k * Rmax) ++prop;  // propagating: α_m/R_max < k
     }
-    return std::clamp(prop + I.opt.extraEvanescent, 3, I.Nmax);
+    return modeCount(prop, I.opt.extraEvanescent, I.Nmax);
 }
 
-void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, bool wantState) {
+int modesAtBin(const FrontPath::Impl& I, std::size_t bin) { return modesAtOmega(I, I.grid.omega(bin)); }
+
+void solveAtOmega(const FrontPath::Impl& I, double omega, int N, BinSolution& out, bool wantState) {
     const int S = static_cast<int>(I.wall.sections.size());
     const int M = I.M;
-    const int N = modesAtBin(I, bin);
-    const double omega = I.grid.omega(bin);
     const double k = omega / I.air.c;
     out.N = N;
     out.Zf = CMat::Zero(M, M);
     out.T = CMat::Zero(I.Nmax, M);
     out.Pback.clear();
     out.Ubk.clear();
-    if (!(k > 0.0)) return;  // DC is handled by the caller (MODEL §4.2 decimation: Zf(0)=0, T(0)=T(D))
+    if (!(k > 0.0)) return;  // DC is handled by the caller (MODEL §4.2: Zf(0)=0, T(0) the limit)
 
     // Termination: Zorumski modal radiation impedance of the aperture, Z_ap = (ρc/S_ap)·Ẑ(k·a) (MODEL §4.2).
     const double a = I.wall.apertureR;
@@ -131,14 +154,15 @@ void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, bool 
         if (s == 0) break;
         // Junction at plane s: relation at the front face of section s−1 from the back face of section s.
         const Junction& J = I.planes[static_cast<std::size_t>(s)];
-        const CMat A = topLeft(J.M, N);
         if (J.expanding) {
+            const CMat A = J.M.topLeftCorner(N, N);
             const CMat& Z = Zb[static_cast<std::size_t>(s)];
             CMat Qsrc = Qb[static_cast<std::size_t>(s)] + Z * J.Src.topRows(N);
             Zf = A * Z * A.transpose();
             Qf = A * Qsrc;
         } else {
-            const CMat Binv = A.inverse();
+            CMat scratch;
+            const CMat& Binv = contractingInverse(I, N, static_cast<std::size_t>(s), scratch);
             Zf = Binv * Zb[static_cast<std::size_t>(s)] * Binv.transpose();
             Qf = Binv * Qb[static_cast<std::size_t>(s)];
         }
@@ -181,39 +205,31 @@ void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, bool 
         // Junction at plane s+1: flow into the wide side, then the back-face pressure from its relation.
         const std::size_t np = static_cast<std::size_t>(s + 1);
         const Junction& J = I.planes[np];
-        const CMat A = topLeft(J.M, N);
         if (J.expanding) {
-            Ub = A.transpose() * Uf + J.Src.topRows(N);
+            Ub = J.M.topLeftCorner(N, N).transpose() * Uf + J.Src.topRows(N);
         } else {
-            Ub = A.inverse().transpose() * Uf;
+            CMat scratch;
+            Ub = contractingInverse(I, N, np, scratch).transpose() * Uf;
         }
         Pb = Zb[np] * Ub + Qb[np];
     }
 }
 
+void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, bool wantState) {
+    solveAtOmega(I, I.grid.omega(bin), modesAtBin(I, bin), out, wantState);
+}
+
 // Interior field (MODEL §4.2 item 3). Inside section s at depth ζ = z − z0 the modal state follows from the
 // back-face state (P_b, U_b) by the direct transfer; dp/dz = −j(ρω/S)·U holds for every mode of the section.
-bool solveInterior(const FrontPath::Impl& I, std::size_t bin, const Vec3& pLocal, const Vec3& axisLocal,
-                   std::vector<cplx>& pressure, std::vector<cplx>& gradient) {
+bool evaluateInterior(const FrontPath::Impl& I, double omega, const BinSolution& st, const Vec3& pLocal,
+                      const Vec3& axisLocal, std::vector<cplx>& pressure, std::vector<cplx>& gradient) {
     const std::size_t M = static_cast<std::size_t>(I.M);
     pressure.assign(M, cplx{});
     gradient.assign(M, cplx{});
-    if (bin == 0) return false;  // no field at DC (k = 0)
+    const int s = findSection(I, pLocal);
+    if (s < 0 || st.Pback.empty()) return false;
     const double r = std::hypot(pLocal.x, pLocal.y);
-    int s = -1;
-    for (std::size_t i = 0; i < I.wall.sections.size(); ++i) {
-        const Section& sec = I.wall.sections[i];
-        if (sec.z1 > sec.z0 && pLocal.z >= sec.z0 && pLocal.z <= sec.z1 && r <= sec.R) {
-            s = static_cast<int>(i);
-            break;
-        }
-    }
-    if (s < 0) return false;
-
-    BinSolution st;
-    solveBin(I, bin, st, true);
     const int N = st.N;
-    const double omega = I.grid.omega(bin);
     const double k = omega / I.air.c;
     const Section& sec = I.wall.sections[static_cast<std::size_t>(s)];
     SectionModes sm;
@@ -260,6 +276,18 @@ bool solveInterior(const FrontPath::Impl& I, std::size_t bin, const Vec3& pLocal
         gradient[j] = (radial * dpdr + mz * dpdz) / (cplx{0.0, 1.0} * k);
     }
     return true;
+}
+
+bool solveInterior(const FrontPath::Impl& I, std::size_t bin, const Vec3& pLocal, const Vec3& axisLocal,
+                   std::vector<cplx>& pressure, std::vector<cplx>& gradient) {
+    const std::size_t M = static_cast<std::size_t>(I.M);
+    pressure.assign(M, cplx{});
+    gradient.assign(M, cplx{});
+    if (bin == 0) return false;  // no field at DC (k = 0)
+    if (findSection(I, pLocal) < 0) return false;
+    BinSolution st;
+    solveBin(I, bin, st, true);
+    return evaluateInterior(I, I.grid.omega(bin), st, pLocal, axisLocal, pressure, gradient);
 }
 
 }  // namespace bw::waveguide

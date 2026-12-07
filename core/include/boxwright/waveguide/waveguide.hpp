@@ -41,19 +41,32 @@ FrontPathGeometry frontPathGeometry(const CabinetConfig& c, int driverIndex);
 
 struct WaveguideOptions {
     int sections = 28;             // N_s
-    int maxModes = 24;             // N_b cap
-    int extraEvanescent = 4;
-    int decimation = 4;            // evaluate every D-th bin, complex-cubic interpolate (MODEL §4.2)
+    int maxModes = 24;             // N_b cap (MODEL §4.2); 1 = plane mode only (cylinder reference, tests)
+    int extraEvanescent = 4;       // N_b = propagating modes + this, capped at maxModes (MODEL §4.2)
+    int decimation = 4;            // superseded by anchorSpacingHz (absolute anchors); ignored
+    // MODEL §4.2 anchors: exact solves at f_j = j·anchorSpacingHz, absolute (independent of the grid), and
+    // interpolation to the bins with a Kaiser-windowed sinc of kernelTaps taps (kernelBeta). See frontpath.cpp.
+    double anchorSpacingHz = 20.0;
+    int kernelTaps = 12;
+    double kernelBeta = 8.0;
 };
 
 class FrontPath {
 public:
-    // Precomputes everything for all bins of `grid` (decimated + interpolation). Deterministic.
+    // Precomputes everything for all bins of `grid` (anchors + binding). Deterministic.
     FrontPath(const CabinetConfig& c, int driverIndex, const structure::StructuralModes& modes,
               const FrequencyGrid& grid, const Air& air, const WaveguideOptions& opt = {});
+    // Absolute-anchor construction: solves the anchors on 0 … fMax (plus the kernel margin) without binding a
+    // grid. Call bindGrid before using the per-bin accessors.
+    FrontPath(const CabinetConfig& c, int driverIndex, const structure::StructuralModes& modes,
+              double sampleRate, double fMax, const Air& air, const WaveguideOptions& opt = {});
     ~FrontPath();
     FrontPath(FrontPath&&) noexcept;
     FrontPath& operator=(FrontPath&&) noexcept;
+
+    // Binds the frequency grid: precomputes the per-bin kernel taps. The grid's Nyquist must not exceed the fMax
+    // of the absolute-anchor constructor (throws std::invalid_argument otherwise; construction-time only).
+    void bindGrid(const FrequencyGrid& grid);
 
     const FrontPathGeometry& geometry() const;
     int numStructuralModes() const;                 // M (= modes.omega.size())
@@ -65,6 +78,14 @@ public:
 
     // Aperture normal velocity at bin k: u_z(r) = Σ_m U_m ψ_m(r), U = T · a,  T is N_ap × M (row-major).
     void apertureTransfer(std::size_t k, std::vector<cplx>& T) const;
+
+    // Interior microphone operator on the bound grid (MODEL §4.2 item 3). For each bin k and structural mode n:
+    //   op[k·M + n] = Σ_q w_q (α p_q[n] + (1 − α) g_q[n])(f_k),
+    // where p_q and g_q are the interior pressure and g = (1/jk) m̂·∇p of point q per unit modal velocity.
+    // One exact solve per anchor (state reused for all points), interpolated to the bins with the same kernel.
+    // Bin 0 is zero. Returns the indices of points outside the waveguide (they contribute 0).
+    std::vector<std::size_t> interiorMicOperator(const std::vector<Vec3>& pointsLocal, const std::vector<double>& weights,
+                                                 const Vec3& axisLocal, double alpha, std::vector<cplx>& op) const;
     // ψ_m(r) for the radiation module (r in m, 0..apertureRadius).
     std::vector<std::function<double(double)>> apertureProfiles() const;
 

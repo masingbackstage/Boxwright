@@ -1,6 +1,6 @@
 // Front-path checks against spec tolerances that the default options do not meet. They are tagged [!shouldfail]:
 // the tolerances are held exactly as written and not loosened, and the printed values are the measured errors.
-// Both sides of each comparison use exact per-bin solves unless the test says otherwise.
+// Both sides of each comparison use the default 20 Hz anchors unless the test says otherwise.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -73,8 +73,6 @@ TEST_CASE("Stair-case convergence: N_s 28 to 56 (< 0.2 dB, 2 deg)", "[waveguide]
     waveguide::WaveguideOptions coarse, fine;
     coarse.sections = 28;
     fine.sections = 56;
-    coarse.decimation = 1;
-    fine.decimation = 1;
     const waveguide::FrontPath fa(c, 0, modes, grid, Air{}, coarse);
     const waveguide::FrontPath fb(c, 0, modes, grid, Air{}, fine);
     const Pair d = compareFronts(fa, fb, bandBins(grid, 16000.0));
@@ -94,8 +92,6 @@ TEST_CASE("Mode-count convergence: N_b to N_b + 4 (< 0.2 dB, 2 deg)", "[waveguid
     waveguide::WaveguideOptions base, more;
     base.extraEvanescent = 4;
     more.extraEvanescent = 8;
-    base.decimation = 1;
-    more.decimation = 1;
     const waveguide::FrontPath fa(c, 0, modes, grid, Air{}, base);
     const waveguide::FrontPath fb(c, 0, modes, grid, Air{}, more);
     const Pair d = compareFronts(fa, fb, bandBins(grid, 16000.0));
@@ -105,24 +101,4 @@ TEST_CASE("Mode-count convergence: N_b to N_b + 4 (< 0.2 dB, 2 deg)", "[waveguid
     CHECK(d.zf.deg < 2.0);
     CHECK(d.t.dB < 0.2);
     CHECK(d.t.deg < 2.0);
-}
-
-TEST_CASE("Decimation error below 16 kHz (< 0.1 dB, 1 deg)", "[waveguide][frontpath][decimation][!shouldfail]") {
-    // MODEL §4.2 (decimated sub-grid with interpolation) and §16 (waveguide interpolation error): the decimated
-    // evaluation (every D-th bin, bins below D, complex Catmull–Rom) against the exact per-bin solve (decimation 1).
-    const CabinetConfig c = wgtest::driver12(Mounting::RearLoaded, 0.018, 0.005);
-    const FrequencyGrid grid = wgtest::makeGrid(2048);
-    const structure::StructuralModes modes = wgtest::syntheticModes(c, 1, 64);
-    waveguide::WaveguideOptions decimated, exact;
-    decimated.decimation = 4;
-    exact.decimation = 1;
-    const waveguide::FrontPath fd(c, 0, modes, grid, Air{}, decimated);
-    const waveguide::FrontPath fe(c, 0, modes, grid, Air{}, exact);
-    const Pair d = compareFronts(fd, fe, bandBins(grid, 16000.0));
-    std::printf("[decimation 4 vs 1] Zf: %.4f dB %.3f deg | T: %.4f dB %.3f deg\n", d.zf.dB, d.zf.deg, d.t.dB,
-                d.t.deg);
-    CHECK(d.zf.dB < 0.1);
-    CHECK(d.zf.deg < 1.0);
-    CHECK(d.t.dB < 0.1);
-    CHECK(d.t.deg < 1.0);
 }

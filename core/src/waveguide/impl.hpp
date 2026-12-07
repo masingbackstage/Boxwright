@@ -11,6 +11,7 @@
 //    Q_{i,j}·ψ_m(r_i) per unit modal velocity of structural mode j into the WIDE side of its junction.
 //  * F = −Zf·a: the fluid force on the structural modes; Zf = Σ_p Src_p^T · P_wide(p) (reciprocal, symmetric).
 #include <Eigen/Dense>
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 #include "boxwright/waveguide/waveguide.hpp"
@@ -55,6 +56,16 @@ struct Junction {
     bool hasSource = false;
 };
 
+// One constant-count segment of the MODEL §4.2 duct-mode rule (frontpath.cpp). Its anchors are solved with the
+// segment's own count N, so the interpolant of a bin never straddles a count change: the exact solution jumps there.
+struct AnchorSegment {
+    double fLo = 0.0, fHi = 0.0;   // frequency span of the segment (Hz); fHi = ∞ for the last
+    int N = 0;                     // duct-mode count of the segment
+    int j0 = 0, j1 = -1;           // stored anchor indices j0…j1 (j0 = 0 whenever negative taps occur)
+    std::vector<CMat> zf;          // per anchor (index j − j0): M×M front load (N·s/m), delay removed
+    std::vector<CMat> t;           // per anchor: Nmax×M aperture transfer per unit modal velocity, delay removed
+};
+
 struct FrontPath::Impl {
     FrontPathGeometry geom;
     WaveguideOptions opt;
@@ -67,11 +78,25 @@ struct FrontPath::Impl {
     std::vector<double> alpha;     // α_m, m < Nmax
     std::vector<double> J0alpha;   // J0(α_m), m < Nmax
     double tauS = 0.0;             // transit delay removed before interpolation (s)
-    // Decimated solutions (MODEL §4.2, cost control): solved bins ("anchors") and their values.
-    std::vector<std::size_t> anchorBin;
-    std::vector<CMat> zfAnchor;    // M×M front load (N·s/m)
-    std::vector<CMat> tAnchor;     // Nmax×M aperture velocity amplitudes per unit modal velocity
-    double cavityHz = 0.0;         // MODEL §4.4 front-cavity resonance (0 if none), computed once at construction
+    // Absolute anchors (MODEL §4.2): exact solves at f_j = j·anchorHz for j = 0…anchorMax. j = 0 is the DC
+    // anchor (Zf = 0, T = Re T(f_lo)). Stored with the transit delay removed, A_j = X(f_j)·e^{+jω_j τ_s}. Negative
+    // indices use the Hermitian symmetry X(−f) = X(f)* of real impulse responses.
+    double anchorHz = 20.0;        // Δf_a
+    int taps = 12;                 // L (even), Kaiser-windowed sinc taps per bin
+    double beta = 8.0;             // Kaiser β
+    double i0Beta = 1.0;           // I0(β)
+    int anchorMax = 0;            // largest anchor index j
+    double anchorFmax = 0.0;      // fMax covered by the anchors (Hz)
+    std::vector<AnchorSegment> segs;  // constant-count segments of the anchors, ascending in frequency
+    // Per duct-mode count N (index N): inverse of each contracting junction block, by plane. The block depends on the
+    // geometry and N only, so it is inverted once (frontpath.cpp) and reused by every anchor solve (solver.cpp).
+    std::vector<std::vector<CMat>> contractingInv;
+    // Bound grid (bindGrid): `grid` is the bound grid; per bin its segment, first tap index and L kernel weights.
+    bool bound = false;
+    std::vector<int> binSeg;       // per bin: index into segs
+    std::vector<int> tap0;         // per bin
+    std::vector<double> tapW;      // K×L, row-major
+    double cavityHz = 0.0;         // MODEL §4.4 front-cavity resonance (0 if none), computed at bindGrid
 };
 
 // Full solution at one bin, exact (no decimation). `Pback`/`Ubk` hold the back-face state of every section
@@ -99,11 +124,27 @@ std::vector<RadiatorSample> makeSamples(const structure::StructuralModes& modes)
 double junctionProjection(double Rn, double Rw, int n, int m);
 void buildPlanes(FrontPath::Impl& I, const std::vector<RadiatorSample>& samples);
 
-// Number of duct modes N_b at a bin (MODEL §4.2: propagating modes + 4 evanescent, clamped to [3, Nmax]).
+// MODEL §4.2 duct-mode count from the number of propagating modes: clamp(propagating + extraEvanescent, 3, Nmax).
+// The floor of 3 yields to the cap Nmax, so maxModes = 1 gives the single plane-mode reference (cylinder test).
+inline int modeCount(int propagating, int extraEvanescent, int Nmax) {
+    return std::min(Nmax, std::max(3, propagating + extraEvanescent));
+}
+
+// Number of duct modes N_b at angular frequency ω (MODEL §4.2: propagating modes + extraEvanescent, clamped to
+// [3, Nmax]). It steps at each duct cutoff (see solver.cpp). modesAtBin is the grid-bin form.
+int modesAtOmega(const FrontPath::Impl& I, double omega);
 int modesAtBin(const FrontPath::Impl& I, std::size_t bin);
 
-// Exact solve at a bin; implemented in solver.cpp. `wantState` also fills Pback/Ubk.
+// Exact solve at angular frequency ω with N duct modes (solver.cpp). `wantState` also fills Pback/Ubk. ω = 0 leaves
+// `out` empty. The count is an argument so that anchors can be solved with their segment's count (frontpath.cpp).
+void solveAtOmega(const FrontPath::Impl& I, double omega, int N, BinSolution& out, bool wantState);
+// Exact solve at a grid bin, with the MODEL §4.2 count of that bin.
 void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, bool wantState);
+
+// Interior field at a point from an already solved state (solver.cpp). Returns false outside the stair-case.
+// Outputs per structural mode: pressure and g = (1/jk) m̂·∇p per unit modal velocity. `st` must hold Pback/Ubk.
+bool evaluateInterior(const FrontPath::Impl& I, double omega, const BinSolution& st, const Vec3& pLocal,
+                      const Vec3& axisLocal, std::vector<cplx>& pressure, std::vector<cplx>& gradient);
 
 // Field at a point inside the duct at bin `bin` (exact solve); implemented in solver.cpp. Returns false outside
 // the stair-case. Outputs per structural mode: pressure and g = (1/jk) m̂·∇p per unit modal velocity.
