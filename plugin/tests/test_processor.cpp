@@ -1,9 +1,11 @@
 // test_processor.cpp: the processor end to end with stub engines: the first IR, the audio path, bypass, the real-time rule,
-// the background rebuild, export, state and the microphone gesture (PARAMS.md §3, §4; ARCHITECTURE.md §4).
+// the background rebuild, mono, latency, the offline render, export, state and the microphone gesture (PARAMS.md §3, §4;
+// ARCHITECTURE.md §4). The last export test runs the real engine and is tagged [slow].
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -12,8 +14,11 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "BoxwrightProcessor.hpp"
+#include "IrGenerator.hpp"
 #include "boxwright/io/wav.hpp"
 #include "rt_alloc_hooks.hpp"
 #include "test_support.hpp"
@@ -42,14 +47,25 @@ void pumpUntil(BoxwrightProcessor& processor, const std::function<bool()>& done)
     }));
 }
 
-float rawValue(BoxwrightProcessor& processor, const char* id) {
-    return processor.parameters().getRawParameterValue(id)->load();
-}
+// Renders `blocks` blocks of a constant 1.0 input (left channel) in offline mode, with stubs whose IR depends on the width.
+std::vector<float> renderOffline(double widthCm, int blocks) {
+    auto log = std::make_shared<GeneratorLog>();
+    BoxwrightProcessor processor(shapedStubFactory(log));
+    processor.prepareToPlay(48000.0, 512);
+    setParameter(processor, "width", static_cast<float>(widthCm));
+    processor.setNonRealtime(true);
 
-void setParameter(BoxwrightProcessor& processor, const char* id, float value) {
-    auto* parameter = processor.parameters().getParameter(id);
-    REQUIRE(parameter != nullptr);
-    parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    std::vector<float> out;
+    for (int block = 0; block < blocks; ++block) {
+        for (int ch = 0; ch < 2; ++ch) {
+            for (int i = 0; i < 512; ++i) buffer.setSample(ch, i, 1.0f);
+        }
+        processor.processBlock(buffer, midi);
+        for (int i = 0; i < 512; ++i) out.push_back(buffer.getSample(0, i));
+    }
+    return out;
 }
 
 }  // namespace
@@ -99,6 +115,39 @@ TEST_CASE("plugin: the audio path scales the input by the stub impulse", "[plugi
     }
 }
 
+TEST_CASE("plugin: a mono bus is accepted and processed through its channel", "[plugin][processor][mono]") {
+    Harness h;
+    const RenderRequest expected = h.processor.currentRequest();
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == expected.hash; });
+
+    juce::AudioProcessor::BusesLayout mono;
+    mono.inputBuses.add(juce::AudioChannelSet::mono());
+    mono.outputBuses.add(juce::AudioChannelSet::mono());
+    REQUIRE(h.processor.isBusesLayoutSupported(mono));
+
+    juce::AudioProcessor::BusesLayout mismatched = mono;
+    mismatched.outputBuses.clear();
+    mismatched.outputBuses.add(juce::AudioChannelSet::stereo());
+    REQUIRE_FALSE(h.processor.isBusesLayoutSupported(mismatched));
+
+    juce::AudioBuffer<float> buffer(1, 512);
+    juce::MidiBuffer midi;
+    for (int block = 0; block < 4; ++block) {
+        for (int i = 0; i < 512; ++i) buffer.setSample(0, i, 1.0f);
+        h.processor.processBlock(buffer, midi);
+    }
+    for (int i = 0; i < 512; ++i) REQUIRE(buffer.getSample(0, i) == Catch::Approx(kStubGain).margin(1e-4f));
+}
+
+TEST_CASE("plugin: the plugin adds no latency, and its tail is one IR length", "[plugin][processor]") {
+    Harness h;
+    REQUIRE(h.processor.getLatencySamples() == 0);
+    // irLength choice 1 is 2048 samples (PARAMS.md §1), at 48 kHz.
+    REQUIRE(h.processor.getTailLengthSeconds() == Catch::Approx(2048.0 / 48000.0));
+    setParameter(h.processor, "irLength", 3.0f);
+    REQUIRE(h.processor.getTailLengthSeconds() == Catch::Approx(8192.0 / 48000.0));
+}
+
 TEST_CASE("plugin: processBlock allocates nothing once the IR is installed", "[plugin][processor][realtime]") {
     Harness h;
     const RenderRequest expected = h.processor.currentRequest();
@@ -114,6 +163,37 @@ TEST_CASE("plugin: processBlock allocates nothing once the IR is installed", "[p
     REQUIRE(counts.frees == 0);
 }
 
+TEST_CASE("plugin: an IR swap on the audio thread allocates and frees nothing", "[plugin][processor][realtime]") {
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+
+    // The background worker builds the new IR and queues it. Only the audio thread (processBlock) installs it.
+    setParameter(h.processor, "width", 40.0f);
+    h.processor.refreshNow();
+    const std::uint64_t changed = h.processor.currentRequest().hash;
+    REQUIRE(waitFor([&] { return h.log->count() >= 2; }));  // the new IR has been generated
+
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    buffer.clear();
+    bw::dsp::testing::AllocCounts counts;
+    {
+        // Only processBlock and the atomic read run inside the scope, so the test thread's own bookkeeping is not counted.
+        // The install happens inside this loop; a few more blocks let the crossfade finish and retire the replaced IR.
+        bw::dsp::testing::CountingScope scope;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (h.processor.installedHash() != changed && std::chrono::steady_clock::now() < deadline) {
+            h.processor.processBlock(buffer, midi);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        for (int block = 0; block < 8; ++block) h.processor.processBlock(buffer, midi);
+        counts = scope.counts();
+    }
+    REQUIRE(h.processor.installedHash() == changed);
+    REQUIRE(counts.allocations == 0);
+    REQUIRE(counts.frees == 0);
+}
+
 TEST_CASE("plugin: a changed width is built in the background and installed by the audio side", "[plugin][processor]") {
     Harness h;
     pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
@@ -125,6 +205,21 @@ TEST_CASE("plugin: a changed width is built in the background and installed by t
     REQUIRE(changed.hash != before);
     pumpUntil(h.processor, [&] { return h.processor.installedHash() == changed.hash; });
     REQUIRE(h.log->count() >= 2);
+}
+
+TEST_CASE("plugin: an offline render is deterministic and follows the width", "[plugin][processor][offline]") {
+    // The stub's IR is 0.5 at lag 0 and 0.1 times the width in metres at lag 1 (test_support.cpp). A constant input therefore
+    // settles to 0.5 + 0.1 * width: 0.551 at the default 51 cm and 0.54 at 40 cm. Eight blocks (4096 samples) are past the
+    // 1024-sample fade-in of the first IR.
+    const std::vector<float> first = renderOffline(51.0, 8);
+    const std::vector<float> again = renderOffline(51.0, 8);
+    REQUIRE(first.size() == 8 * 512);
+    const bool identical = first == again;  // bit for bit: the same parameters give the same samples
+    REQUIRE(identical);
+    REQUIRE(first.back() == Catch::Approx(0.551f).margin(1e-4f));
+
+    const std::vector<float> narrow = renderOffline(40.0, 8);
+    REQUIRE(narrow.back() == Catch::Approx(0.54f).margin(1e-4f));
 }
 
 TEST_CASE("plugin: setMicPosition moves the three parameters and ignores a non-finite value", "[plugin][processor]") {
@@ -200,6 +295,45 @@ TEST_CASE("plugin: an export writes a WAV of the requested length and rate", "[p
     REQUIRE(wav.samples.size() == 1024);
     REQUIRE(wav.sampleRate == Catch::Approx(44100.0));
     std::filesystem::remove(path);
+}
+
+TEST_CASE("plugin: an export with the real engine writes the engine's IR bit for bit", "[plugin][processor][export][slow]") {
+    // The default factory: the real engine. prepareToPlay builds the default IR synchronously, which takes the engine's time.
+    BoxwrightProcessor processor;
+    processor.prepareToPlay(48000.0, 512);
+
+    ExportOptions options;  // 48 kHz
+    options.length = 1024;
+    options.format = "wav32f";  // float samples, so the file holds the engine's bits exactly
+    const RenderRequest request = processor.buildExportRequest(options);
+    REQUIRE(request.valid());
+    const std::unique_ptr<IrGenerator> engine = makeEngineGenerator();
+    const bw::IrResult direct = engine->generate(request.config, request.spec);
+
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "boxwright_plugin_test_engine.wav";
+    std::mutex mutex;
+    ExportResult got;
+    std::atomic<bool> finished{false};
+    std::string error;
+    REQUIRE(processor.startExport(
+        options, path.string(),
+        [&](const ExportResult& result) {
+            std::lock_guard<std::mutex> lock(mutex);
+            got = result;
+            finished.store(true);
+        },
+        error));
+    REQUIRE(waitFor([&] { return finished.load(); }, std::chrono::minutes(30)));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        REQUIRE(got.ok);
+    }
+
+    const bw::io::WavData wav = bw::io::readWav(path.string());
+    std::filesystem::remove(path);
+    REQUIRE(wav.samples.size() == direct.ir.size());
+    const bool identical = wav.samples == direct.ir;
+    REQUIRE(identical);
 }
 
 TEST_CASE("plugin: state round-trips the parameter values", "[plugin][processor][state]") {

@@ -127,7 +127,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME MATCHES ".*BSD")
   # The plugin hosts no LADSPA plugins. With the host on, JUCE includes ladspa.h, which comes from ladspa-sdk, so it is off.
   target_compile_definitions(bw_plugin_core PUBLIC JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JUCE_PLUGINHOST_LADSPA=0)
   target_link_libraries(bw_plugin_core PUBLIC juce::pkgconfig_JUCE_BROWSER_LINUX_DEPS)
+  # The web view runs its helper in a separate process (JUCE_USE_EXTERNAL_TEMPORARY_SUBPROCESS). JUCE adds that define and the
+  # embedded helper to the plugin target only (_juce_link_optional_libraries); the library needs the same define.
+  juce_link_with_embedded_linux_subprocess(bw_plugin_core)
 endif()
+
+# Windows: JUCE links WebView2 to the plugin target only (NEEDS_WEBVIEW2 above). The library compiles the web browser component
+# too, so it needs the WebView2 headers, and the static-loader define, which JUCE's CMake does not set (juce_gui_extra.h defaults
+# it to 0, the dynamically loaded loader).
+if(WIN32)
+  target_compile_definitions(Boxwright PUBLIC JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1)
+  target_compile_definitions(bw_plugin_core PUBLIC JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1)
+  target_link_libraries(bw_plugin_core PUBLIC juce::juce_webview2)
+endif()
+
+# Apple needs nothing more here: juce::juce_gui_extra lists WebKit as a framework (juce_gui_extra.h), and JUCEModuleSupport.cmake
+# links a module's frameworks on the module's INTERFACE, so the PUBLIC link above brings WebKit to the library and the tests.
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The plugin binary: the entry point, linked to the static library.
@@ -145,11 +160,17 @@ if(BW_BUILD_TESTS)
     tests/test_support.cpp
     tests/test_parameters.cpp
     tests/test_worker.cpp
+    tests/test_channels.cpp
     tests/test_processor.cpp
+    tests/test_state.cpp
     tests/test_payloads.cpp
     tests/test_web.cpp)
   target_include_directories(bw_plugin_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
   target_compile_definitions(bw_plugin_tests PRIVATE BW_PLUGIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(bw_plugin_tests PRIVATE bw_plugin_core bw_flags Catch2::Catch2WithMain Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME MATCHES ".*BSD")
+    # The tests compile JUCE's web view too, so they take the same helper define as the library (see above).
+    juce_link_with_embedded_linux_subprocess(bw_plugin_tests)
+  endif()
   catch_discover_tests(bw_plugin_tests DISCOVERY_MODE PRE_TEST)
 endif()

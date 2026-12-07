@@ -139,3 +139,31 @@ TEST_CASE("plugin: a finished IR waits for queue space and is published later, n
         return channels.installedHash() == request.hash;
     }));
 }
+
+TEST_CASE("plugin: a burst of 100 requests during a build costs one more build", "[plugin][worker][coalescing]") {
+    auto log = std::make_shared<GeneratorLog>();
+    IrChannels channels;
+    IrWorker worker(stubFactory(log)(), channels, true);
+    worker.prepareChannels(ChannelLayout{});
+
+    log->gate = true;
+    worker.submit(validRequest(0));
+    REQUIRE(waitFor([&] { return log->entered.load(); }));  // the first build is running, and blocked
+
+    // A knob drag: 100 different widths, each a new configuration. Only the newest survives the burst.
+    RenderRequest newest;
+    for (int i = 0; i < 100; ++i) {
+        ParamValues values;
+        values.width = 60.0f + 0.25f * static_cast<float>(i);
+        newest = makeRenderRequest(values, ParsedExtra{}, 48000.0);
+        REQUIRE(newest.valid());
+        worker.submit(newest);
+    }
+    log->gate = false;
+
+    REQUIRE(waitFor([&] { return log->count() >= 2 && !worker.busy(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // time for a wrong third build to start; none may
+    std::lock_guard<std::mutex> lock(log->mutex);
+    REQUIRE(log->hashes.size() == 2);
+    REQUIRE(log->hashes[1] == newest.hash);
+}
