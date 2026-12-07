@@ -1,5 +1,7 @@
 #pragma once
 // Private state of CavityModel (MODEL.md §5). Shared by the cavity .cpp files only; not installed.
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -51,8 +53,8 @@ struct CavityModel::Impl {
     double ductLength = 0.0;            // t_b, m
     double ductRadius = 0.0;            // a_cut, m
 
-    // Frequencies (Hz). Above fBlend·√2 the diffuse load (§5.4) is used; below fBlend/√2 the modal (or
-    // port) model; in between the two are blended in log f.
+    // Frequencies (Hz). Closed boxes: modal weights (1 − r) and a causal continuum above f_switch/√2 (§5.4).
+    // Openings (§5.5): the port model below fBlend/√2, the diffuse load above fBlend·√2, log-linear blend between.
     double fSwitch = 0.0;
     double fOpen = 0.0;                 // c/(4·max patch dimension); +∞ for a closed box
     double fBlend = 0.0;                // min(fSwitch, fOpen) with openings, fSwitch otherwise
@@ -67,14 +69,31 @@ struct CavityModel::Impl {
     std::vector<ModeInfo> modeInfo;
     std::vector<double> omegaN;         // ω_n, rad/s
     std::vector<double> lambdaN;        // Λ_n (MODEL §5.2)
-    int nModes1 = 0;                    // number of non-zero retained modes (size of pairData rows)
+    // Modal weight of each retained mode: 1 − r(f_n) for a closed box (MODEL §5.4), 1 for openings. Index 0 is 1.
+    std::vector<double> modeWeight;
+    int nModes1 = 0;                    // number of non-zero retained modes
 
-    // Mode products for every port pair a ≤ b and non-zero mode n:
-    //   pairData[tri(a,b)·nModes1 + (n−1)] = ψ̄_{n,a}·ψ̄_{n,b} / Λ_n      (MODEL §5.2, §5.5)
+    // Per non-zero retained mode n = 1…nModes1, stored at index n−1 so that the modal sums read contiguous arrays:
+    // ω_n², 2δ_n and the closed-box modal weight (MODEL §5.2–§5.4). Filled once at construction.
+    std::vector<double> modeWn2, modeTwoDelta, modeWt;
+
+    // Mode products for every port pair a ≤ b and non-zero mode n, mode-major:
+    //   pairData[(n−1)·nPairs + tri(a,b)] = ψ̄_{n,a}·ψ̄_{n,b} / Λ_n,   nPairs = nPort(nPort+1)/2   (MODEL §5.2, §5.5)
+    // Mode-major, so that the modal sums update all pairs of one mode contiguously (evaluate.cpp).
     std::vector<double> pairData;
 
     // Truncation residual mass M_res (MODEL §5.2), nDrv×nDrv, kg/m⁴ (Pa·s²/m³).
     std::vector<double> resMass;
+
+    // Causal continuum above f_switch/√2 (MODEL §5.4), closed boxes with modes enabled.
+    //   Z_cont,ij(s) = Σ_k [p_k,ij·I0_k(s) + q_k,ij·I1_k(s)] + s·tail_ij,  with h = r·ρ linear on panel k.
+    bool closedCont = false;            // continuum active
+    double omegaMax = 0.0;              // Ω_max = 2π·sampleRateHz, rad/s
+    std::vector<double> contEdge;       // P+1 panel edges, rad/s (empty when the crossover lies above Ω_max)
+    std::vector<double> contDecay;      // P panel damping δ_k, 1/s, at each panel's geometric centre
+    std::vector<double> contP, contQ;   // nPairs×P, index tri·P + k: h(ω') = p + q·ω' on panel k
+    std::vector<double> contTail;       // nPairs: tail mass h(Ω_max)/Ω_max, kg/m⁴ (constant ρ above Ω_max)
+    std::vector<double> contStatic;     // nPairs: ∫₀^∞ r ρ_ij/ω'² dω' including the tail, kg/m⁴ (residual)
 
     // Opening patches (MODEL §5.5), internal-frame centres on the back face z' = Lz.
     std::vector<OpeningPatch> patches;  // cabinet frame, for the UI
@@ -90,10 +109,9 @@ struct CavityModel::Impl {
     // Index of the unordered port pair {a, b} in the triangular pair arrays.
     std::size_t tri(int a, int b) const;
 
-    // Lining-dependent wall absorption (MODEL §5.3, §5.4): Re β for the modal damping at frequency f_eval,
-    // and the random-incidence absorption α_w of a non-opening wall at frequency f (§5.4).
+    // Lining-dependent wall admittance (MODEL §5.3): Re β for the modal damping and the continuum damping, at
+    // frequency f_eval. Absorption does not enter the diffuse resistance (MODEL §5.4), so no α is needed here.
     double reBeta(double fEval) const;
-    double wallAlpha(double f) const;
 
     // Modal damping δ_n of one mode at its rigid-wall frequency (MODEL §5.3); (0,0,0) evaluates the
     // lining at the nominal frequency instead.
@@ -120,6 +138,15 @@ struct CavityModel::Impl {
     // Transforms the cavity impedance seen at the inner baffle face into the impedance at the cone rear
     // faces through the front-loaded duct two-ports (MODEL §4.3). In place.
     void applyDucts(double omega, std::vector<cplx>& Z) const;
+
+    // Diffuse resistances ρ_ij(f) = (2/π)·Re Z^diff_ij(f) for every pair (tri index), Pa·s/m³ (MODEL §5.4).
+    void diffuseResistances(double f, std::vector<double>& rho) const;
+
+    // Adds the causal continuum to Z (closed boxes, before the duct two-ports; MODEL §5.4).
+    void addContinuum(double omega, std::vector<cplx>& Z) const;
+
+    // Crossover weight r(f) = clamp(0.5 + log2(f/f_switch), 0, 1), linear in log f over one octave (MODEL §5.4).
+    double crossoverWeight(double f) const { return std::clamp(0.5 + std::log2(f / fSwitch), 0.0, 1.0); }
 };
 
 } // namespace bw::cavity

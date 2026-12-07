@@ -38,6 +38,7 @@ struct CavityOptions {
     bool enableModes = true;         // false → n = 0 (lumped compliance) only, used by test 1a
     bool enableLosses = true;        // false → δ = 0 (lossless), used by test 1a
     bool enableResidual = true;      // truncation residual mass (MODEL §5.2)
+    double sampleRateHz = 48000.0;   // IR sample rate; the continuum integrates to Ω_max = 2π·sampleRateHz (MODEL §5.4)
 };
 
 class CavityModel {
@@ -52,8 +53,10 @@ public:
 
     // Acoustic impedance matrix seen by the drivers' REAR faces (N×N, row-major), Pa·s/m³:
     //   p_i = Σ_j Z_ij U_j,  U_j = volume velocity pushed INTO the cavity by driver j's rear face.
-    // Includes: modal sum (or n=0 only), losses, residual mass, f_switch blend to diffuse load,
-    // and — for open/half-open backs — the opening patches eliminated as radiating ports.
+    // Closed box (MODEL §5.2, §5.4): modal sum with weights (1 − r) below √2·f_switch, residual mass, and a
+    // causal continuum above f_switch/√2 (the diffuse load, weighted by r). With enableModes = false: n = 0 plus
+    // the full piston residual only. Open/half-open backs (MODEL §5.5): the port model with the opening patches
+    // eliminated, blended log-linearly to the diffuse load (not yet causal, §15).
     // For drivers whose effective mounting is FrontLoaded, a plane-wave duct of length t_b and radius
     // a_cut (the cutout) sits between the cone's rear face and the cavity (MODEL §4.3); it is included
     // here, so Z_ii is the impedance at the cone's rear face.
