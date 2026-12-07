@@ -1,0 +1,127 @@
+name: Release
+# Tag v* → build, test, validate and package Linux + Windows, then publish a GitHub Release (ARCHITECTURE §6).
+# workflow_dispatch builds the same packages as workflow artifacts without publishing a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+          - os: windows-2022
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    env:
+      WEBVIEW2_VERSION: 1.0.3967.48
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Version
+        shell: bash
+        run: |
+          ref="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then ver="${ref#v}"; else ver="0.0.0-${GITHUB_SHA::8}"; fi
+          echo "BW_VERSION=$ver" >> "$GITHUB_ENV"
+          echo "BW_PKG=Boxwright-$ver-${{ matrix.platform }}" >> "$GITHUB_ENV"
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build g++-12 pkg-config xvfb \
+            libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev \
+            libwebkit2gtk-4.1-dev libglu1-mesa-dev mesa-common-dev
+          echo "CXX=g++-12" >> $GITHUB_ENV
+          echo "CC=gcc-12" >> $GITHUB_ENV
+      - name: WebView2 SDK (NuGet, static loader)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version $env:WEBVIEW2_VERSION -OutputDirectory "$env:RUNNER_TEMP\webview2"
+          "BW_WEBVIEW2_ARGS=-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$($env:RUNNER_TEMP -replace '\\','/')/webview2" >> $env:GITHUB_ENV
+      # Configure/build in the default shell (pwsh on Windows): Git Bash's /usr/bin/link would shadow MSVC's link.exe.
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
+        run: cmake --preset plugin
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake --preset plugin "$env:BW_WEBVIEW2_ARGS"
+      - name: Build (core, cabgen, plugin, tests)
+        run: cmake --build --preset plugin --parallel
+      - name: Tests (core, dsp, plugin; wall-clock budgets excluded)
+        run: ctest --preset plugin --parallel 4 -E "target [0-9.]+ ms|^timing:"
+      - name: pluginval (Linux, strictness 5, xvfb)
+        if: runner.os == 'Linux'
+        run: tools/run-pluginval.sh build/plugin/plugin/Boxwright_artefacts/Release/VST3/Boxwright.vst3 5
+      - name: pluginval (Windows, strictness 5)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tools/run-pluginval.ps1 -Plugin build/plugin/plugin/Boxwright_artefacts/Release/VST3/Boxwright.vst3 -Strictness 5
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          art=build/plugin/plugin/Boxwright_artefacts/Release
+          mkdir "$BW_PKG"
+          cp -r "$art/VST3/Boxwright.vst3" "$BW_PKG/"
+          cp "$art/Standalone/Boxwright" "$BW_PKG/"
+          cp build/plugin/cli/cabgen "$BW_PKG/"
+          strip "$BW_PKG/Boxwright" "$BW_PKG/cabgen" "$BW_PKG"/Boxwright.vst3/Contents/x86_64-linux/*.so
+          sed "s/@VERSION@/$BW_VERSION/" packaging/README-linux.txt > "$BW_PKG/README.txt"
+          cp LICENSE THIRD_PARTY.md "$BW_PKG/"
+          tar czf "$BW_PKG.tar.gz" "$BW_PKG"
+          sha256sum "$BW_PKG.tar.gz" > "$BW_PKG.tar.gz.sha256"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $art = 'build/plugin/plugin/Boxwright_artefacts/Release'
+          New-Item -ItemType Directory -Path $env:BW_PKG | Out-Null
+          Copy-Item -Recurse "$art/VST3/Boxwright.vst3" "$env:BW_PKG/"
+          Copy-Item "$art/Standalone/Boxwright.exe" "$env:BW_PKG/"
+          Copy-Item build/plugin/cli/cabgen.exe "$env:BW_PKG/"
+          (Get-Content packaging/README-windows.txt -Raw).Replace('@VERSION@', $env:BW_VERSION) | Set-Content "$env:BW_PKG/README.txt"
+          Copy-Item LICENSE, THIRD_PARTY.md "$env:BW_PKG/"
+          Compress-Archive -Path $env:BW_PKG -DestinationPath "$env:BW_PKG.zip"
+          $h = (Get-FileHash -Algorithm SHA256 "$env:BW_PKG.zip").Hash.ToLowerInvariant()
+          "$h  $env:BW_PKG.zip" | Set-Content "$env:BW_PKG.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BW_PKG }}
+          path: |
+            ${{ env.BW_PKG }}.tar.gz
+            ${{ env.BW_PKG }}.tar.gz.sha256
+            ${{ env.BW_PKG }}.zip
+            ${{ env.BW_PKG }}.zip.sha256
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes=packaging/release-notes/${GITHUB_REF_NAME}.md
+          [[ -f "$notes" ]] || notes=packaging/release-notes/default.md
+          pre=""
+          [[ "$GITHUB_REF_NAME" == v0.* || "$GITHUB_REF_NAME" == *-* ]] && pre="--prerelease"
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Boxwright ${GITHUB_REF_NAME}" --notes-file "$notes" $pre

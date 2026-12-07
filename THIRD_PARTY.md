@@ -10,4 +10,5 @@
 | nlohmann/json | 3.11.3 | MIT | config & presets |
 | Catch2 | 3.9.1 | BSL-1.0 | tests |
 | CLI11 | 2.4.2 | BSD-3-Clause | cabgen CLI |
+| Microsoft WebView2 SDK (Windows, static loader) | 1.0.3967.48 | BSD-3-Clause | WebView on Windows |
 | Three.js | 0.170.0 (`three.module.min.js`, `OrbitControls.js`) | MIT | 3D view (`plugin/web/vendor/three/`) |
