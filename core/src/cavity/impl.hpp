@@ -7,25 +7,21 @@
 #include "boxwright/cavity/detail.hpp"
 #include "boxwright/math/types.hpp"
 #include "boxwright/physics/air.hpp"
+#include "boxwright/physics/constants.hpp"
 
 namespace bw::cavity {
 
 // Empirical constants of this module. They sit here rather than in physics/constants.hpp because that
 // file is owned by another module; every value cites its source.
 namespace tuning {
-// Fibre-fill relaxation frequency (MODEL §5.3; single-relaxation simplification of Bradbury 1976 /
-// Leach 1989). Task brief value.
-inline constexpr double kFillRelaxationHz = 150.0;
-// Lining admittance for the (0,0,0) mode is evaluated at this nominal frequency (task brief, MODEL §5.3).
-inline constexpr double kNominalLiningHz = 100.0;
-// Automatic f_switch: clamp and modal-count criterion N(f_switch) = 150 (task brief; see the report,
-// MODEL §5.4 writes max(3c/min L, 800 Hz) instead).
-inline constexpr double kSwitchMinHz = 800.0;
-inline constexpr double kSwitchMaxHz = 5000.0;
-inline constexpr double kSwitchModeCount = 150.0;
-// f_trunc = kTruncationFactor · f_switch (task brief; MODEL §5.2 writes 4·ω_switch — see the report).
-inline constexpr double kTruncationFactor = 2.0;
-// Lowest ω used by rearImpedance (rad/s). At DC the lumped compliance 1/(jωC) is singular.
+// Model constants live in physics/constants.hpp (MODEL §5.2–§5.4); aliased here for the cavity code.
+inline constexpr double kFillRelaxationHz = constants::kFillRelaxationHz;
+inline constexpr double kNominalLiningHz = constants::kNominalLiningHz;
+inline constexpr double kSwitchMinHz = constants::kCavitySwitchMinHz;
+inline constexpr double kSwitchMaxHz = constants::kCavitySwitchMaxHz;
+inline constexpr double kSwitchModeCount = constants::kCavitySwitchModeCount;
+inline constexpr double kTruncationFactor = constants::kCavityTruncationFactor;
+// Lowest ω used by rearImpedance (rad/s): numerical guard, the lumped compliance 1/(jωC) is singular at DC.
 inline constexpr double kMinOmega = kTwoPi * 0.01;
 } // namespace tuning
 

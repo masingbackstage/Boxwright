@@ -21,6 +21,19 @@ inline constexpr double kFreeAirLoadEndCorrection = 0.6133;
 // (e.g. Cox & D'Antonio, Acoustic Absorbers and Diffusers, 3rd ed., App. A, "wood panel"). Default 0.03.
 inline constexpr double kBareWoodAbsorption = 0.03;
 
+// --- Cavity (MODEL §5) -----------------------------------------------------------------------
+// Fibre-fill relaxation frequency, Hz: single-relaxation simplification of the isothermal transition
+// (Bradbury 1976; Leach 1989). MODEL §5.3.
+inline constexpr double kFillRelaxationHz = 150.0;
+// Nominal frequency, Hz, at which the lining admittance of the (0,0,0) mode is evaluated. MODEL §5.3.
+inline constexpr double kNominalLiningHz = 100.0;
+// Automatic modal/diffuse switch frequency: clamp range, Hz, and modal-count criterion N(f_switch). MODEL §5.4.
+inline constexpr double kCavitySwitchMinHz = 800.0;
+inline constexpr double kCavitySwitchMaxHz = 5000.0;
+inline constexpr double kCavitySwitchModeCount = 150.0;
+// Modal truncation frequency as a multiple of f_switch; the residual (§5.2) covers modes above it.
+inline constexpr double kCavityTruncationFactor = 2.0;
+
 // --- IR synthesis ---------------------------------------------------------------------------
 // Onset guard after bulk-delay trim, in samples at 48 kHz (scaled with sample rate). MODEL §11.3.
 inline constexpr double kTrimGuardSamplesAt48k = 16.0;
