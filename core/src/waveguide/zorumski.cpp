@@ -70,13 +70,12 @@ void zorumskiMatrix(double kappa, int n, std::vector<cplx>& Z) {
 
     // Real part: θ ∈ (0, π/2), β = κ sinθ. Nodes scale with the number of oscillations ≈ κ/π.
     {
-        std::vector<double> x, w;
         const int nR = 40 + static_cast<int>(2.0 * kappa);
-        gaussLegendre(nR, x, w);
+        const GaussRule& gr = gaussLegendreRule(nR);
         for (int i = 0; i < nR; ++i) {
-            const double theta = 0.25 * kPi * (1.0 + x[static_cast<std::size_t>(i)]);
+            const double theta = 0.25 * kPi * (1.0 + gr.x[static_cast<std::size_t>(i)]);
             const double beta = kappa * std::sin(theta);
-            accumulate(beta, 0.25 * kPi * w[static_cast<std::size_t>(i)], IR);
+            accumulate(beta, 0.25 * kPi * gr.w[static_cast<std::size_t>(i)], IR);
         }
     }
 
@@ -85,25 +84,23 @@ void zorumskiMatrix(double kappa, int n, std::vector<cplx>& Z) {
     if (B > kappa) {
         const double T = std::acosh(B / kappa);
         const int panels = static_cast<int>(std::ceil((B - kappa) / (0.5 * kPi))) + 2;
-        std::vector<double> x, w;
-        gaussLegendre(8, x, w);
+        const GaussRule& g8 = gaussLegendreRule(8);
         const double dt = T / panels;
         for (int p = 0; p < panels; ++p) {
             const double t0 = p * dt;
             for (int i = 0; i < 8; ++i) {
-                const double t = t0 + 0.5 * dt * (1.0 + x[static_cast<std::size_t>(i)]);
+                const double t = t0 + 0.5 * dt * (1.0 + g8.x[static_cast<std::size_t>(i)]);
                 const double beta = kappa * std::cosh(t);
                 // dβ/sqrt(β²−κ²) = dt, so the integrand is β g_m g_n in t.
-                accumulate(beta, 0.5 * dt * w[static_cast<std::size_t>(i)], II);
+                accumulate(beta, 0.5 * dt * g8.w[static_cast<std::size_t>(i)], II);
             }
         }
         // Non-oscillating tail beyond B: ∫_B^∞ β² /(π D(β) sqrt(β²−κ²)) dβ, D = (β²−α_m²)(β²−α_n²),
         // with β = B/u: dβ = B du/u², 16-point Gauss on u ∈ (0,1].
-        std::vector<double> xu, wu;
-        gaussLegendre(16, xu, wu);
+        const GaussRule& g16 = gaussLegendreRule(16);
         for (int i = 0; i < 16; ++i) {
-            const double u = 0.5 * (1.0 + xu[static_cast<std::size_t>(i)]);
-            const double wu_i = 0.5 * wu[static_cast<std::size_t>(i)] * B / (u * u);
+            const double u = 0.5 * (1.0 + g16.x[static_cast<std::size_t>(i)]);
+            const double wu_i = 0.5 * g16.w[static_cast<std::size_t>(i)] * B / (u * u);
             const double beta = B / u;
             const double b2 = beta * beta;
             const double sq = std::sqrt(b2 - kappa * kappa);

@@ -5,6 +5,9 @@
 
 #include <array>
 #include <cmath>
+#include <map>
+#include <memory>
+#include <mutex>
 
 namespace bw::waveguide::detail {
 
@@ -34,10 +37,13 @@ void besselJ0J1(double x, double& j0, double& j1) {
         double a = 1.0;               // a_k(ν)
         double p = 1.0, q = 0.0;      // P, Q partial sums
         double prevMag = 1e300;
+        const double invX = 1.0 / x;  // x^{−k} is accumulated, not taken with std::pow for every term (speed only)
+        double invXk = 1.0;
         for (int k = 1; k < 200; ++k) {
             const double odd = 2.0 * k - 1.0;
             a *= (mu - odd * odd) / (k * 8.0);
-            const double term = a / std::pow(x, k);
+            invXk *= invX;
+            const double term = a * invXk;
             if (std::abs(term) > prevMag) break;  // asymptotic series started diverging
             prevMag = std::abs(term);
             // P uses even k with sign (−1)^{k/2}; Q uses odd k with sign (−1)^{(k−1)/2}.
@@ -115,6 +121,22 @@ void gaussLegendre(int n, std::vector<double>& x, std::vector<double>& w) {
         x[hi] = z;
         w[hi] = wi;
     }
+}
+
+// Cached rule: the nodes depend only on n, so each order is computed once and shared. The Zorumski quadrature asks for
+// a few orders per anchor, and recomputing them by Newton iteration dominated its cost. The mutex guards the map only;
+// rules are never erased, so the returned references stay valid.
+const GaussRule& gaussLegendreRule(int n) {
+    static std::mutex guard;
+    static std::map<int, std::unique_ptr<GaussRule>> rules;
+    std::lock_guard<std::mutex> lock(guard);
+    auto it = rules.find(n);
+    if (it == rules.end()) {
+        auto rule = std::make_unique<GaussRule>();
+        gaussLegendre(n, rule->x, rule->w);
+        it = rules.emplace(n, std::move(rule)).first;
+    }
+    return *it->second;
 }
 
 } // namespace bw::waveguide::detail

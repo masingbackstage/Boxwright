@@ -19,6 +19,12 @@ double besselJ1Zero(int m);
 // Gauss–Legendre nodes/weights on [-1, 1] (Newton on P_n), deterministic. n ≥ 1.
 void gaussLegendre(int n, std::vector<double>& x, std::vector<double>& w);
 
+// Cached Gauss–Legendre rule of order n: the same nodes and weights as gaussLegendre, computed once per order.
+struct GaussRule {
+    std::vector<double> x, w;
+};
+const GaussRule& gaussLegendreRule(int n);
+
 // Radiation-impedance matrix of a baffled circular aperture of radius a, normalised by ρc/(πa²) and
 // computed with the Sommerfeld/Hankel representation (see zorumski.cpp for the derivation).
 // `ka` > 0, n modes m = 0..n-1 with eigenvalues α_m = besselJ1Zero(m). Row-major n×n.
