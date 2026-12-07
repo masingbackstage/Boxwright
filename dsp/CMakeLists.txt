@@ -12,6 +12,10 @@ add_library(bw_pffft STATIC
   ${BW_PFFFT_ROOT}/src/pffft.c
   ${BW_PFFFT_ROOT}/src/pffft_common.c)
 target_compile_definitions(bw_pffft PRIVATE PFFFT_COMMON_NO_DOUBLE)
+# Static library: without PFFFT_STATIC_DEFINE the header declares the API __declspec(dllimport) on Windows.
+target_compile_definitions(bw_pffft PUBLIC PFFFT_STATIC_DEFINE)
+# Vendored code: MSVC /W4 flags upstream constant conditions (C4127); not ours to change.
+target_compile_options(bw_pffft PRIVATE $<$<C_COMPILER_ID:MSVC>:/wd4127>)
 target_include_directories(bw_pffft
   PUBLIC  ${BW_PFFFT_ROOT}/include/pffft
   PRIVATE ${BW_PFFFT_ROOT}/src)
