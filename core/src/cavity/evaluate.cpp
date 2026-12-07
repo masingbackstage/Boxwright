@@ -1,5 +1,6 @@
 // Per-frequency evaluation of the cavity (MODEL §5.2–§5.5, §4.3): modal/port Green's function, truncation
-// residual, opening patches, diffuse load above f_switch, duct two-ports, and the log-linear blend.
+// residual, causal continuum above f_switch/√2 (closed boxes), opening patches, duct two-ports, and the
+// log-linear blend (openings only).
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -21,7 +22,12 @@ void CavityModel::Impl::portMatrix(double omega, std::vector<cplx>& G) const {
     for (int n = 1; n <= M1; ++n) {
         const double wn = omegaN[n];
         const double dn = modeInfo[n].decay;
-        w[n - 1] = kJ * omega / cplx{wn * wn - omega * omega, 2.0 * dn * omega};
+        // Closed boxes weight each mode by 1 − r(f_n) (MODEL §5.4); openings keep weight 1.
+        // jω/(a + jb) = (ωb + jωa)/(a² + b²) with a = ω_n² − ω², b = 2δ_n ω: real arithmetic, because the library's
+        // complex division is the dominant cost of this loop. Same value as the complex quotient up to rounding.
+        const double a = wn * wn - omega * omega, b = 2.0 * dn * omega;
+        const double inv = modeWeight[n] / (a * a + b * b);
+        w[n - 1] = cplx{omega * b * inv, omega * a * inv};
     }
 
     // n = 0 term: lumped compliance on V_eff, (ρc²/V_eff)/(jω + 2δ_0). Fill enters only here (MODEL §5.3);
@@ -171,6 +177,66 @@ void CavityModel::Impl::applyDucts(double omega, std::vector<cplx>& Z) const {
     Z = std::move(out);
 }
 
+void CavityModel::Impl::diffuseResistances(double f, std::vector<double>& rho) const {
+    const int N = nDrv;
+    rho.assign(static_cast<std::size_t>(N) * (N + 1) / 2, 0.0);
+    const double k = kTwoPi * f / air.c;
+    const double S = geo.surfaceArea;
+    // ᾱ and R_rev exactly as in diffuseDrivers (MODEL §5.4); the reverberant term sits on the diagonal only.
+    const double alphaW = wallAlpha(f);
+    const double alphaBar = std::clamp(alphaW + (1.0 - alphaW) * openArea / S, 1e-6, 1.0);
+    const double rRev = 4.0 * air.rhoC() * (1.0 - alphaBar) / (alphaBar * S);
+    const cplx piston = radiation::baffledPistonImpedance(k, drvA, air);
+    for (int a = 0; a < N; ++a) {
+        for (int b = a; b < N; ++b) {
+            const double d = drvDist[static_cast<std::size_t>(a) * N + b];
+            const cplx z = a == b ? piston + rRev
+                                  : (d > 0.0 ? radiation::mutualPistonImpedance(k, drvA, drvA, d, air) : piston);
+            rho[tri(a, b)] = (2.0 / kPi) * z.real();  // ρ_ij = (2/π) Re Z^diff_ij (MODEL §5.4)
+        }
+    }
+}
+
+void CavityModel::Impl::addContinuum(double omega, std::vector<cplx>& Z) const {
+    const int N = nDrv;
+    const std::size_t P = contDecay.size();
+    const cplx sj{0.0, omega};  // s = jω (e^{jωt}, MODEL §5.4)
+    // Constant ρ above Ω_max (MODEL §5.4): exact-mass tail s·ρ(Ω_max)/Ω_max on the upper triangle.
+    for (int a = 0; a < N; ++a)
+        for (int b = a; b < N; ++b) Z[static_cast<std::size_t>(a) * N + b] += sj * contTail[tri(a, b)];
+    if (P > 0) {
+        // Panel k contributes p·I0 + q·I1 with I0 = ∫ s/(x²+β²) dx and I1 = ∫ x·s/(x²+β²) dx over [e_k, e_{k+1}],
+        // β² = s² + 2δ_k s, principal root (Re β > 0). Closed forms: I0 = (s/β)[atan(e/β)] and I1 = (s/2)[ln(e²+β²)],
+        // continuous along ω' for δ > 0 (MODEL §5.4). Lower-edge terms are reused while δ is unchanged.
+        cplx beta{}, binv{}, aLo{}, lLo{};
+        for (std::size_t k = 0; k < P; ++k) {
+            const double dk = contDecay[k];
+            const double eLo = contEdge[k], eHi = contEdge[k + 1];
+            if (k == 0 || dk != contDecay[k - 1]) {
+                beta = std::sqrt(sj * sj + 2.0 * dk * sj);
+                binv = std::conj(beta) / std::norm(beta);  // 1/β by a real division (no complex division per panel)
+                aLo = std::atan(eLo * binv);
+                lLo = std::log(eLo * eLo + beta * beta);
+            }
+            const cplx aHi = std::atan(eHi * binv);
+            const cplx lHi = std::log(eHi * eHi + beta * beta);
+            const cplx I0 = sj * binv * (aHi - aLo);
+            const cplx I1 = 0.5 * sj * (lHi - lLo);
+            for (int a = 0; a < N; ++a) {
+                for (int b = a; b < N; ++b) {
+                    const std::size_t t = tri(a, b);
+                    Z[static_cast<std::size_t>(a) * N + b] += contP[t * P + k] * I0 + contQ[t * P + k] * I1;
+                }
+            }
+            aLo = aHi;
+            lLo = lHi;
+        }
+    }
+    // Symmetric by construction: the modal part is symmetric and the continuum was added to the upper triangle.
+    for (int a = 0; a < N; ++a)
+        for (int b = a + 1; b < N; ++b) Z[static_cast<std::size_t>(b) * N + a] = Z[static_cast<std::size_t>(a) * N + b];
+}
+
 // ---------------------------------------------------------------- public API -----------------------------
 
 void CavityModel::rearImpedance(double omega, std::vector<cplx>& Z) const {
@@ -179,7 +245,15 @@ void CavityModel::rearImpedance(double omega, std::vector<cplx>& Z) const {
     Z.assign(static_cast<std::size_t>(N) * N, cplx{});
     if (N == 0) return;
     const double w = std::max(omega, tuning::kMinOmega);
-    const double t = s.blendWeight(w / kTwoPi);  // 0: modal/port model, 1: diffuse load (MODEL §5.4)
+    if (s.nPatch == 0) {
+        // Closed box (MODEL §5.2, §5.4): modal sum with weights (1 − r), residual mass, and the causal continuum
+        // above f_switch/√2. There is no blend for closed boxes; the duct two-port acts on the total (§4.3).
+        s.modalCavity(w, Z);
+        if (s.closedCont) s.addContinuum(w, Z);
+        s.applyDucts(w, Z);
+        return;
+    }
+    const double t = s.blendWeight(w / kTwoPi);  // openings only: 0 = port model, 1 = diffuse load (MODEL §5.5)
     std::vector<cplx> zModal, zDiffuse;
     if (t < 1.0) {
         s.modalCavity(w, zModal);
