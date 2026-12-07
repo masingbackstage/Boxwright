@@ -83,7 +83,7 @@ TEST_CASE("generic: volume displacement of mode 0 matches S_d within 5 %", "[str
     REQUIRE(std::abs(ratio - 1.0) < 0.05);
 }
 
-TEST_CASE("generic: breakup modes are printed and the first lies in 0.5–6 kHz", "[structure][generic]") {
+TEST_CASE("generic: breakup modes are printed and the first cone-dominated one lies in 0.5–6 kHz", "[structure][generic]") {
     const bw::SpeakerPreset sp;
     const bws::StructuralModes m = bws::computeModes(sp, diaphragmMass(sp), bws::StructureOptions{});
     REQUIRE(m.omega.size() >= 2);
@@ -94,10 +94,22 @@ TEST_CASE("generic: breakup modes are printed and the first lies in 0.5–6 kHz"
                     m.modalMass[n], m.volumeDisp[n], m.neckDisp[n]);
     }
     printWarnings(m);
-    const double f1 = m.omega[1] / kTwoPi;
-    std::printf("first breakup: %.1f Hz (expected 1-4 kHz: %s)\n", f1, (f1 >= 1000.0 && f1 <= 4000.0) ? "yes" : "no");
-    REQUIRE(f1 >= 500.0);
-    REQUIRE(f1 <= 6000.0);
+    // The lowest non-rigid mode of a guitar speaker can be the surround's own roll mode (here ≈ 350 Hz, close to a
+    // pinned–pinned estimate for the roll arc); cone breakup is the first mode whose normal-displacement energy
+    // lies mostly on the cone + cap (samples inside the cone–surround joint radius).
+    double fCone = 0.0;
+    for (std::size_t n = 1; n < m.omega.size() && fCone == 0.0; ++n) {
+        double inner = 0.0, total = 0.0;
+        for (std::size_t i = 0; i < m.dS.size(); ++i) {
+            const double e = m.dS[i] * m.normalDisp[n][i] * m.normalDisp[n][i];
+            total += e;
+            if (m.r[i] <= m.rimRadius) inner += e;
+        }
+        if (total > 0.0 && inner / total > 0.5) fCone = m.omega[n] / kTwoPi;
+    }
+    std::printf("first non-rigid mode %.1f Hz; first cone-dominated mode %.1f Hz\n", m.omega[1] / kTwoPi, fCone);
+    REQUIRE(fCone >= 500.0);
+    REQUIRE(fCone <= 6000.0);
 }
 
 TEST_CASE("generic: FE modes are M-orthonormal and the apex satisfies the symmetry conditions", "[structure][generic]") {

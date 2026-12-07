@@ -70,9 +70,11 @@ struct SpeakerPreset {
     double nominalImpedance = 8.0; // Ω
 
     // Mechanical (MODEL §2.1) — primary set
-    double Bl = 12.0;      // T·m
-    double Mms = 0.0235;   // kg (free-air, includes air load)
-    double Cms = 1.684e-4; // m/N
+    // Generic ceramic 12": f_s = 80 Hz, Q_ts ≈ 0.47, V_as ≈ 56 L. M_ms is chosen so that the shell FE of the
+    // default cone/cap/surround (≈ 14.8 g effective) plus a ≈ 3.5 g voice coil equals M_md (MODEL §2.1, §3.2).
+    double Bl = 13.3;      // T·m
+    double Mms = 0.0285;   // kg (free-air, includes air load)
+    double Cms = 1.38872e-4; // m/N  (= 1/((2π·80 Hz)²·M_ms))
     double Rms = 2.0;      // kg/s
     double Sd = 0.0531;    // m²
 

@@ -31,8 +31,8 @@ SpeakerPreset alnicoSpeaker() {
     s.Le = 0.2e-3;
     s.R2 = 10.0;
     s.L2 = 1.0e-3;
-    s.Bl = 10.5;
-    s.Mms = 0.022;  // lighter moving system than the default (M_md ≈ 11.8 g after the 2×5.1 g free-air load)
+    s.Bl = 11.0;
+    s.Mms = 0.026;  // lighter cone than the default: M_md ≈ 15.8 g = ≈ 12.8 g shell (FE) + ≈ 3 g voice coil
     s.Rms = 1.6;
     s.Sd = 0.0531;
     s.Cms = complianceFromResonance(95.0, s.Mms);

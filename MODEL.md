@@ -120,7 +120,7 @@ Boundary/attachment: voice-coil mass $m_{vc}$ lumped at the neck node; spider sp
 
 Solve the real generalized eigenproblem $K\phi = \omega^2 M\phi$ (with real $E$) for modes up to $1.5\,f_{max}$ (≈ 10–25 modes, $f_{max}=\min(f_s^{host}/2, 24\text{ kHz})$). Mass-normalize $\phi_n$. Damping: modal loss factor $\eta_n = \phi_n^T K_I \phi_n/\omega_n^2$ (imaginary part of stiffness projected; exact for proportional, a standard approximation otherwise). The rigid mode gets the T/S mechanical resistance instead: $\zeta_0 = R_{ms}/(2M_{md}\omega_0)$.
 
-Mesh: ≥ 8 elements per bending wavelength at $f_{max}$; ~40–80 elements in total. Dense eigen-solve of ≤ 250 DOF: < 2 ms. Cached per preset (§12).
+Mesh: ≥ 8 elements per bending wavelength at $1.5f_{max}$ (≈ 240 elements, ≈ 730 DOF for a paper 12" cone at $f_{max}$ = 24 kHz). The voice-coil end of the cone is guided radially (radial displacement 0 at the neck; spider + gap). The dense generalized eigen-solve takes ≈ 0.3 s, so the result is cached per speaker preset (§12, layer L0); a speaker change is the only edit that pays it. The preset must be mass-consistent: shell mass + voice-coil mass = $M_{md}$ (the solver derives the voice-coil mass and warns if the shell alone exceeds $M_{md}$).
 
 ### 3.3 Explicit modal table (alternative)
 

@@ -25,7 +25,7 @@ bool hasWarningMentioning(const DerivedTS& ts, const std::string& text) {
 
 } // namespace
 
-TEST_CASE("deriveTS: default preset matches the hand calculation", "[driver]") {
+TEST_CASE("deriveTS: a fixed parameter set matches the hand calculation", "[driver]") {
     // Hand calculation (MODEL §2.1), default SpeakerPreset, air at 20 °C and 101325 Pa:
     //   ρ = P/(R_air·T) = 1.20409 kg/m³,  c = 331.3·sqrt(1 + 20/273.15) = 343.215 m/s,  ρc² = 1.41837e5 Pa
     //   ω_s = 1/sqrt(0.0235·1.684e-4) = 502.684 rad/s,  f_s = 80.005 Hz
@@ -36,7 +36,10 @@ TEST_CASE("deriveTS: default preset matches the hand calculation", "[driver]") {
     //   a = sqrt(0.0531/π) = 0.130009 m;  M_air,free = 1.20409·π·a²·0.6133·a = 5.098 g per side
     //   M_md = 23.5 g − 2·5.098 g = 13.304 g
     const Air air = makeAir(20.0);
-    const SpeakerPreset sp;
+    SpeakerPreset sp;  // hand-calculation parameter set (the original default)
+    sp.Bl = 12.0;
+    sp.Mms = 0.0235;
+    sp.Cms = 1.684e-4;
     const DerivedTS ts = deriveTS(sp, air);
 
     // Acceptance tolerances from the task.
@@ -61,7 +64,10 @@ TEST_CASE("deriveTS: default preset matches the hand calculation", "[driver]") {
 
 TEST_CASE("deriveTS: datasheet values are compared at 5 % and never override the primary set", "[driver]") {
     const Air air = makeAir(20.0);
-    SpeakerPreset sp;
+    SpeakerPreset sp;  // hand-calculation parameter set of the test above
+    sp.Bl = 12.0;
+    sp.Mms = 0.0235;
+    sp.Cms = 1.684e-4;
     sp.datasheetFs = 85.0;      // derived 80.005 Hz → −5.9 %: warning
     sp.datasheetQms = 6.5;      // derived 5.9065 → −9.1 %: warning
     sp.datasheetQes = 0.51;     // derived 0.50862 → −0.3 %: no warning
@@ -76,7 +82,7 @@ TEST_CASE("deriveTS: datasheet values are compared at 5 % and never override the
     REQUIRE_THAT(ts.fs, WithinRel(80.0046, 1e-5));
 }
 
-TEST_CASE("deriveTS: suspicious diaphragm mass is flagged (alnico preset, Mmd/Mms = 0.46)", "[driver]") {
+TEST_CASE("deriveTS: suspicious diaphragm mass is flagged (light-cone fixture, Mmd/Mms = 0.46)", "[driver]") {
     const Air air = makeAir(20.0);
     const DerivedTS ts = deriveTS(bwtest::driver::alnicoPreset(), air);
     // Mmd = 0.019 − 2·0.01020 = 0.00881 kg, i.e. 46 % of Mms: MODEL §2.1 plausibility check fires.
