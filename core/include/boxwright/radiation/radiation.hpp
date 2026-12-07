@@ -39,6 +39,12 @@ public:
     DelayHistogram(const FrequencyGrid& grid, double minDelay, double maxDelay);
     void add(double delaySeconds, double weight);
     void spectrum(std::vector<cplx>& out) const;  // size grid.numBins()
+    // Additive to the original interface: adds one impulse at `delaySeconds` to every histogram in `set`,
+    // histogram i receiving weights[i]. The fractional-delay kernel is evaluated once for the whole set,
+    // which keeps many-profile Rayleigh sums affordable (MODEL §8.1). All histograms in a set must share
+    // grid and delay span (checked).
+    static void addToSet(std::vector<DelayHistogram>& set, double delaySeconds,
+                         const std::vector<double>& weights);
 private:
     FrequencyGrid grid_;
     double internalRate_ = 0, t0_ = 0;
