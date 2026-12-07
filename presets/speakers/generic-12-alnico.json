@@ -1,0 +1,59 @@
+{
+  "Bl": 10.5,
+  "Cms": 0.0001477200519643356,
+  "Ki": 0.0,
+  "Kr": 0.0,
+  "L2": 0.001,
+  "Le": 0.0002,
+  "Mms": 0.019,
+  "R2": 10.0,
+  "Re": 6.4,
+  "Rms": 1.6,
+  "Sd": 0.0531,
+  "Xi": 0.0,
+  "Xr": 0.0,
+  "breakupModel": "shell-fe",
+  "cone": {
+    "density": 550.0,
+    "lossFactor": 0.06,
+    "poisson": 0.3,
+    "thickness": 0.00033,
+    "youngsModulus": 2200000000.0
+  },
+  "dustCap": {
+    "density": 600.0,
+    "lossFactor": 0.06,
+    "poisson": 0.3,
+    "thickness": 0.0003,
+    "youngsModulus": 2000000000.0
+  },
+  "generic": true,
+  "geometry": {
+    "depth": 0.058,
+    "displacementVolume": 0.0015,
+    "dustCapHeight": 0.012,
+    "dustCapRadius": 0.038,
+    "flare": 0.0,
+    "frameOpeningRadius": 0.135,
+    "gasketThickness": 0.006,
+    "neckRadius": 0.0222,
+    "outerRadius": 0.123,
+    "surroundHeight": 0.005,
+    "surroundWidth": 0.01
+  },
+  "id": "generic-12-alnico",
+  "modalTable": [],
+  "name": "Generic 12\" alnico guitar speaker",
+  "nominalImpedance": 8.0,
+  "provenance": "generic / approximated",
+  "surround": {
+    "density": 700.0,
+    "lossFactor": 0.15,
+    "poisson": 0.4,
+    "thickness": 0.0003,
+    "youngsModulus": 200000000.0
+  },
+  "surroundStiffnessFraction": 0.3,
+  "voiceCoilMass": -1.0,
+  "voiceCoilModel": "lr2"
+}
