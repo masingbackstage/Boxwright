@@ -45,7 +45,7 @@ bool sameCone(const waveguide::FrontPathGeometry& a, const waveguide::FrontPathG
 
 }  // namespace
 
-TEST_CASE("Mounting convergence: rear to front-loaded as t_b -> 0 (MODEL §16 test 8a)", "[waveguide][validation][test8]") {
+TEST_CASE("Mounting convergence: rear to front-loaded as t_b -> 0 (MODEL sec. 16 test 8a)", "[waveguide][validation][test8]") {
     // 12-inch-class driver, t_g = 0, cutout radius = r_s = outer + surround width. Exact per-bin solves on both
     // paths. The surround roll height is 0.5 mm, so the sweep points 18, 9, 4.5 and 1 mm all lie above the roll
     // top. With a 5 mm roll the 4.5 mm and 1 mm points are not a test: buildWall skips the cutout when
@@ -72,7 +72,7 @@ TEST_CASE("Mounting convergence: rear to front-loaded as t_b -> 0 (MODEL §16 te
     for (int i = 0; i < 4; ++i) CHECK(dev[i] >= dev[i + 1]);  // monotone approach over {18, 9, 4.5, 1, 0.01} mm
 }
 
-TEST_CASE("Front-cavity resonance vs 1-D Webster reference (MODEL §16 test 8b)", "[waveguide][validation][test8]") {
+TEST_CASE("Front-cavity resonance vs 1-D Webster reference (MODEL sec. 16 test 8b)", "[waveguide][validation][test8]") {
     // The Webster reference is valid only while k·a_cut < 1 at the resonance. MODEL §4.4 chooses a small driver with
     // a deep cone for this reason; smallDeepRear() is that case, and the precondition is checked below.
     const CabinetConfig c = wgtest::smallDeepRear();
