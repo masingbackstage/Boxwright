@@ -18,6 +18,7 @@ struct CurvePoint { double frequency; double magnitudeDb; double phaseRad; };
 
 struct Diagnostics {
     double fc = 0, Qtc = 0;            // system resonance in the box (rigid-mode poles), MODEL §13
+    double movingMass = 0;             // kg: M of the local mass–stiffness fit at f_c (air loads included), test 1b
     double frontCavityHz = 0;          // MODEL §4.4 (0 if not found)
     double openingResonanceHz = 0;     // open/half-open
     struct Mode { int nx, ny, nz; double frequency; };
@@ -33,6 +34,9 @@ struct Diagnostics {
     double truncatedEnergyDb = 0;
     double appliedGain = 1.0;
     double generateMs = 0;             // wall time of generate()
+    // Wall time per stage, summed over the FFT-doubling iterations (cached stages cost ~0). Additive field.
+    struct StageTime { std::string stage; double ms; };
+    std::vector<StageTime> stageMs;
     std::vector<std::string> warnings;
 };
 
@@ -56,6 +60,8 @@ public:
 
     // Low-level access for tests/diagnostics: the complex mic response H(f) per volt on the final grid.
     std::vector<std::complex<double>> lastSpectrum() const;
+    // Amplifier load Z_in(f) (Ω) on the same grid as lastSpectrum() (additive; validation test 5).
+    std::vector<std::complex<double>> lastInputImpedance() const;
     int lastFftSize() const;
 
     struct Impl;

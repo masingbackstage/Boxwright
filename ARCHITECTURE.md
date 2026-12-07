@@ -142,7 +142,9 @@ Button → background render with the current config at a chosen rate (host or 4
   - Ubuntu 22.04 base → glibc 2.35 floor, runs on any current distro.
 - Note: the GitHub repo is currently **private**, so release downloads require a GitHub login with access to the repo on each test machine (or `gh release download`).
 
-## 7. Licensing decision (needed before the first release build)
+## 7. Licensing
+
+**Decision (2026-12-07): the whole project, including the JUCE 8 plugin, is released under AGPLv3** (`LICENSE`). Background below.
 
 - **VST3 SDK:** MIT since VST 3.8 (Oct 2025). No separate Steinberg agreement needed; keep the licence notice; the VST logo is optional and has its own trademark rules.
 - **JUCE 8** is dual-licensed: AGPLv3, or the JUCE 8 EULA tiers — **Starter** (free, ≤ $20k annual revenue/funding, no splash screen since JUCE 8), **Indie** (≤ $300k, $40/month or $800 perpetual), **Pro** (no limit). Verify the current figures on juce.com before release; they're from the JUCE 8 launch.
