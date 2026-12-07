@@ -150,6 +150,7 @@ struct MicModel {                     // MODEL §10; presets are generic
     double capsuleRadius = 0.009;     // diaphragm radius, m
     double resonanceHz = 6000.0;      // diaphragm resonance f_d
     double resonanceQ = 1.5;          // Q_d
+    double resonanceGainDb = 4.0;     // height of the diaphragm-resonance peak (presence), dB
     double lowCornerHz = 50.0;        // f_lo (mechanical LF corner of the gradient path)
     double highCornerHz = 15000.0;    // upper rolloff (2nd order)
 };

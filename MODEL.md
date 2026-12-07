@@ -214,7 +214,7 @@ $$Z^{cav}_{ij}(\omega) = \frac{\rho_0 c^2}{V_{eff}}\sum_{\mathbf n} \frac{j\omeg
 - The $\mathbf n = 0$ term is the **lumped compliance** $1/(j\omega C_{ab})$, $C_{ab}=V_{eff}/(\rho_0c^2)$, with its loss $\delta_0$ — so the closed-box resonance of test 1 is a consequence of this sum, not a separate formula.
 - Off-diagonal $i\ne j$ terms are the **mutual coupling** between drivers through the shared air (all drivers see one volume, not $V/N$ each).
 - Disk averaging (numerical, 2-D Gauss over the disk, 16–64 points) gives each driver's finite-size coupling to each mode, and depends on the driver's $(x,y)$ — layout enters here.
-- **Truncation residual**: modes with $\omega_{\mathbf n} > \omega_{trunc}$ ($\omega_{trunc} = 4\,\omega_{switch}$) are replaced by their quasi-static (mass-like) sum: $Z^{res}_{ij} = j\omega M^{res}_{ij}$, where $M^{res}_{ii}$ = (low-frequency radiation mass of a baffled piston of the driver's area, $8\rho_0/(3\pi^2 a)$) minus the static mass already carried by the retained modes, clamped ≥ 0; $M^{res}_{i\ne j}$ = $\rho_0/(2\pi d_{ij})$ minus retained part, clamped. This restores the local near-field air mass a truncated modal sum misses.
+- **Truncation residual**: modes with $\omega_{\mathbf n} > \omega_{trunc}$ ($\omega_{trunc} = 2\,\omega_{switch}$, and at most `maxModes` modes) are replaced by their quasi-static (mass-like) sum: $Z^{res}_{ij} = j\omega M^{res}_{ij}$, where $M^{res}_{ii}$ = (low-frequency radiation mass of a baffled piston of the driver's area, $8\rho_0/(3\pi^2 a)$) minus the static mass already carried by the retained modes, clamped ≥ 0; $M^{res}_{i\ne j}$ = $\rho_0/(2\pi d_{ij})$ minus retained part, clamped. This restores the local near-field air mass a truncated modal sum misses.
 
 ### 5.3 Losses: lining and fill
 
@@ -232,7 +232,7 @@ The surface integral is analytic per wall for the cosine modes (each wall contri
 
 ### 5.4 Above $f_{switch}$: statistical rear load
 
-Modal density grows as $f^2$; above $f_{switch}$ (default $= \max(3\,c/\min(L), 800\ \text{Hz})$, configurable, typically 2–4 kHz), the rear load per driver is replaced by the diffuse-field approximation:
+Modal density grows as $f^2$; above $f_{switch}$ (default: the frequency below which the box has ≈ 150 modes, $f_{switch} = \left(150\cdot 3c^3/(4\pi V_{box})\right)^{1/3}$, clamped to 0.8–5 kHz — ≈ 3 kHz for a 1×12, ≈ 2 kHz for a 4×12; configurable), the rear load per driver is replaced by the diffuse-field approximation:
 
 $$Z^{rear}_{ii} \approx Z^{pist}_{half}(ka) + R_{rev},\qquad R_{rev} = \frac{4\rho_0c\,(1-\bar\alpha)}{\bar\alpha\,S_{tot}}\quad[\text{Pa·s/m}^3],$$
 
@@ -240,7 +240,7 @@ where $Z^{pist}_{half}$ is the baffled-piston radiation impedance into the half-
 
 ### 5.5 Open back and half-open back
 
-The back panel has an opening (area $S_o$, rectangle $w_o\times h_o$ at position $y_o$; fully open: the whole back face). The opening is discretized into $P\le 8\times 8$ rectangular patches; the cavity problem becomes a multiport: drivers' rear faces + opening patches, using the rigid-wall modal Green's function of §5.2 between all ports (patch-averaged mode shapes), with the opening patches terminated by the **radiation impedance matrix of the patches into the outside** (self term: equivalent baffled piston of equal area; mutual: $j\omega\rho_0e^{-jkd}/(2\pi d)$). The back panel acts as the flange; for a fully open back the flange is only the wall thickness, and the self term uses the unflanged end correction (0.61 a) — the "pressure-release approximation plus radiation impedance of the opening" of the spec, done as a port, so the result is continuous in the opening size from 0 (closed box) to fully open.
+The back panel has an opening (area $S_o$, rectangle $w_o\times h_o$ at position $y_o$; fully open: the whole back face). The opening is discretized into $P$ rectangular patches (default 4×4; cost grows as $(N_d+P)^2$ per mode per bin); the cavity problem becomes a multiport: drivers' rear faces + opening patches, using the rigid-wall modal Green's function of §5.2 between all ports (patch-averaged mode shapes), with the opening patches terminated by the **radiation impedance matrix of the patches into the outside** (self term: equivalent baffled piston of equal area; mutual: $j\omega\rho_0e^{-jkd}/(2\pi d)$). The back plane is treated as a rigid baffle around the opening. For a half-open back this is the real back panel. For a fully open back the real flange is only the wall thickness, so this approximation overestimates the opening's radiation mass (flanged vs unflanged end correction, 0.82a vs 0.61a, ≈ 25 %); it is listed in §15. This is the "pressure-release approximation plus radiation impedance of the opening" of the spec, done as a port, so the result is continuous in the opening size from 0 (closed box) to fully open.
 
 Valid while patches are small: $f < f_{open} = c/(4\,\max(\text{patch size}))$. Above $f_{open}$ the cavity uses §5.4 with the opening counted as perfectly absorbing area ($\alpha=1$) in $\bar\alpha$, and the rear radiation (§8.5) uses the cone's rear radiation through the opening directly.
 
@@ -462,11 +462,12 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 3. **Mic body** does not scatter (a real SM57-size body at 1 cm does).
 4. **Box interior is a rigid-walled rectangle** (until panels, phase 4), with magnets, baskets and braces as volume displacement only (not as scatterers).
 5. **Single temperature**, still air.
-6. **Front-loaded frame offset**: the aperture plane for front-loaded drivers is treated as baffled by an infinite plane (the frame flange + baffle, offset $t_g$ ignored for the Rayleigh integral; included for diffraction geometry).
-7. **Edge diffraction** first order (front), second order (rear); no third order.
-8. **Fitted breakup parameters** are effective values (magnitude-only data is non-unique).
-9. **Air-load bookkeeping** ($M_{air,free}$) is an approximation tied to how datasheet $M_{ms}$ was measured.
-10. **No room.** Off by default per spec.
+6. **Fully open back** radiates as an aperture in a rigid back plane (§5.5): opening radiation mass ≈ 25 % high.
+7. **Front-loaded frame offset**: the aperture plane for front-loaded drivers is treated as baffled by an infinite plane (the frame flange + baffle, offset $t_g$ ignored for the Rayleigh integral; included for diffraction geometry).
+8. **Edge diffraction** first order (front), second order (rear); no third order.
+9. **Fitted breakup parameters** are effective values (magnitude-only data is non-unique).
+10. **Air-load bookkeeping** ($M_{air,free}$) is an approximation tied to how datasheet $M_{ms}$ was measured.
+11. **No room.** Off by default per spec.
 
 ---
 
