@@ -32,7 +32,7 @@ SpeakerPreset alnicoSpeaker() {
     s.R2 = 10.0;
     s.L2 = 1.0e-3;
     s.Bl = 10.5;
-    s.Mms = 0.019;  // lighter moving system than the default
+    s.Mms = 0.022;  // lighter moving system than the default (M_md ≈ 11.8 g after the 2×5.1 g free-air load)
     s.Rms = 1.6;
     s.Sd = 0.0531;
     s.Cms = complianceFromResonance(95.0, s.Mms);
@@ -77,6 +77,7 @@ MicModel ribbonMic() {
     // Generic values, not measured on a named microphone; the UI labels the preset generic (MODEL §10).
     m.resonanceHz = 30.0;
     m.resonanceQ = 0.7;
+    m.resonanceGainDb = 2.0;  // ribbon LF resonance: broad, modest
     m.lowCornerHz = 20.0;
     m.highCornerHz = 12000.0;
     return m;
@@ -90,6 +91,7 @@ MicModel smallDiaphragmCondenserMic() {
     m.capsuleRadius = 0.0085;
     m.resonanceHz = 18000.0;
     m.resonanceQ = 2.0;
+    m.resonanceGainDb = 3.0;  // condenser diaphragm resonance near the top of the band
     m.lowCornerHz = 30.0;
     m.highCornerHz = 20000.0;
     return m;

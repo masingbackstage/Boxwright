@@ -84,7 +84,7 @@ TEST_CASE("alnico and high-power presets carry the specified values", "[config][
     const std::vector<SpeakerPreset> speakers = presets::builtinSpeakers();
 
     const SpeakerPreset& alnico = speakers[1];
-    CHECK(alnico.Mms == 0.019);
+    CHECK(alnico.Mms == 0.022);
     CHECK(alnico.Re == 6.4);
     CHECK(alnico.Bl == 10.5);
     CHECK(alnico.Rms == 1.6);

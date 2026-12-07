@@ -334,6 +334,7 @@ void readMicModel(const ObjectReader& o, MicModel& m) {
     o.number("capsuleRadius", m.capsuleRadius);
     o.number("resonanceHz", m.resonanceHz);
     o.number("resonanceQ", m.resonanceQ);
+    o.number("resonanceGainDb", m.resonanceGainDb);
     o.number("lowCornerHz", m.lowCornerHz);
     o.number("highCornerHz", m.highCornerHz);
 }
@@ -518,6 +519,7 @@ json micModelJson(const MicModel& m) {
     j["capsuleRadius"] = m.capsuleRadius;
     j["resonanceHz"] = m.resonanceHz;
     j["resonanceQ"] = m.resonanceQ;
+    j["resonanceGainDb"] = m.resonanceGainDb;
     j["lowCornerHz"] = m.lowCornerHz;
     j["highCornerHz"] = m.highCornerHz;
     return j;

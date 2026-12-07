@@ -6,6 +6,7 @@
   "lowCornerHz": 30.0,
   "name": "Small-diaphragm condenser, generic",
   "pattern": 0.5,
+  "resonanceGainDb": 3.0,
   "resonanceHz": 18000.0,
   "resonanceQ": 2.0
 }
