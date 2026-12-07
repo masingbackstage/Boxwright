@@ -1,18 +1,18 @@
 // FrontPath: absolute anchors of the exact per-frequency solve (MODEL §4.2), kernel binding, accessors, the interior
 // microphone operator and the front-cavity diagnostic (MODEL §4.4).
 //
-// Anchors sit at f_j = j·Δf_a (absolute, independent of the grid). Every anchor is an exact solve. Bins are
-// interpolated with a Kaiser-windowed sinc of L taps (MODEL §4.2 names a complex cubic; a cubic's replica at ±1/Δf_a
-// is −41 dB, which breaks the −80 dB image bound of §4.2, so a windowed sinc is used; see kaiserSinc). The kernel
+// Duct-mode counts (MODEL §4.2): one count per section, N_s = clamp(p_s + extraEvanescent, 3, Nmax), with p_s the
+// propagating modes of that section at f_max (setSectionCounts). The counts do not depend on frequency.
+//
+// Anchors sit at f_j = j·Δf_a (absolute, independent of the grid). Every anchor is one exact solve with these counts,
+// and a single anchor set covers the whole band: no bin sees a count change, so the kernel never straddles a jump.
+// (An earlier version split the band at each duct cutoff; the exact solution jumped there, 3.8 dB in T00 between
+// adjacent bins at 6381 Hz on the default cabinet, and no interpolant reproduces a jump.)
+//
+// Bins are interpolated with a Kaiser-windowed sinc of L taps (MODEL §4.2 names a complex cubic; a cubic's replica at
+// ±1/Δf_a is −41 dB, which breaks the −80 dB image bound of §4.2, so a windowed sinc is used; see kaiserSinc). The kernel
 // reproduces every anchor exactly. The transit delay τ_s = (z_ap − z_flat)/c is removed before interpolation and
 // restored per bin, so the kernel sees a time-compact function.
-//
-// Duct-mode count (MODEL §4.2: propagating modes plus extraEvanescent, capped at Nmax). The count steps at each duct
-// cutoff α_m c/(2π R_max), and the exact solution jumps there (measured on the default cabinet: 3.8 dB in T00 between
-// adjacent 5.9 Hz bins at 6381 Hz, where the count goes 9 → 10). No kernel reproduces a jump. Anchors are therefore
-// grouped in constant-count segments: each segment's anchors are solved with the segment's count, and a bin uses only
-// the anchors of its own segment. The segment's anchors extend a few taps past its edges, where its count-N solution
-// is smooth.
 //
 // DC: the front load vanishes at DC (mass-like, Zf ∝ jω, MODEL §4.4). The aperture transfer does not vanish: a
 // rigid cone displaces S_d per unit velocity, so T(0) is the finite limit. It is taken as Re T(f_lo) with
@@ -22,7 +22,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -56,11 +55,33 @@ double kaiserSinc(double x, double halfWidth, double beta, double i0Beta) {
     return sinc * besselI0(beta * std::sqrt(1.0 - u * u)) / i0Beta;
 }
 
-// Kernel interpolation at bin k from the anchors of its segment (negative taps: Hermitian conjugate, X(−f) = X(f)*).
-// `zf` selects the front-load anchors, otherwise the aperture-transfer anchors.
-CMat interpolateAnchors(const FrontPath::Impl& I, std::size_t k, bool zf) {
-    const AnchorSegment& g = I.segs[static_cast<std::size_t>(I.binSeg[k])];
-    const std::vector<CMat>& A = zf ? g.zf : g.t;
+// MODEL §4.2 duct-mode count per section, frequency-independent: N_s = clamp(p_s + extraEvanescent, 3, Nmax), where p_s
+// is the number of propagating modes of section s at f_max (α_m < k_max·R_s; α_0 = 0 always propagates). The counts
+// are then made non-decreasing toward the aperture by a sweep from the aperture to the cap, N_s = min(N_s, N_{s+1}), so
+// that every junction has back count ≤ front count. Natural counts grow with radius, so on an expanding stair the sweep
+// changes nothing. At a contracting step the wide back section keeps no more modes than its narrow front neighbour;
+// that is the one approximation of this rule (the default cabinet has no contracting step).
+void setSectionCounts(FrontPath::Impl& I, double fMax) {
+    const int S = static_cast<int>(I.wall.sections.size());
+    const double kMax = kTwoPi * fMax / I.air.c;
+    I.secN.assign(static_cast<std::size_t>(S), 0);
+    for (int s = 0; s < S; ++s) {
+        const double x = kMax * I.wall.sections[static_cast<std::size_t>(s)].R;
+        int prop = 0;
+        for (int m = 0; m < I.Nmax; ++m) {
+            if (I.alpha[static_cast<std::size_t>(m)] < x) ++prop;
+        }
+        I.secN[static_cast<std::size_t>(s)] = modeCount(prop, I.opt.extraEvanescent, I.Nmax);
+    }
+    for (int s = S - 2; s >= 0; --s) {
+        const std::size_t si = static_cast<std::size_t>(s);
+        I.secN[si] = std::min(I.secN[si], I.secN[si + 1]);
+    }
+}
+
+// Kernel interpolation at bin k of an anchor series A (zf or t): Σ_t w_t·A[j_t], where a negative index takes the
+// conjugate of A[−j] (Hermitian symmetry X(−f) = X(f)* of real impulse responses, MODEL §4.2).
+CMat interpolate(const std::vector<CMat>& A, const FrontPath::Impl& I, std::size_t k) {
     const std::size_t L = static_cast<std::size_t>(I.taps);
     CMat acc = CMat::Zero(A[0].rows(), A[0].cols());
     for (std::size_t t = 0; t < L; ++t) {
@@ -68,107 +89,60 @@ CMat interpolateAnchors(const FrontPath::Impl& I, std::size_t k, bool zf) {
         if (wt == 0.0) continue;
         const int j = I.tap0[k] + static_cast<int>(t);
         if (j >= 0) {
-            acc += wt * A[static_cast<std::size_t>(j - g.j0)];
+            acc += wt * A[static_cast<std::size_t>(j)];
         } else {
-            acc += wt * A[static_cast<std::size_t>(-j - g.j0)].conjugate();
+            acc += wt * A[static_cast<std::size_t>(-j)].conjugate();
         }
     }
     return acc;
 }
 
-// Kernel interpolation of one scalar entry (p, q) at bin k.
-cplx interpolateEntry(const FrontPath::Impl& I, std::size_t k, bool zf, Eigen::Index p, Eigen::Index q) {
-    const AnchorSegment& g = I.segs[static_cast<std::size_t>(I.binSeg[k])];
-    const std::vector<CMat>& A = zf ? g.zf : g.t;
+// Kernel interpolation of one scalar entry (p, q) of an anchor series at bin k.
+cplx interpolateEntry(const std::vector<CMat>& A, const FrontPath::Impl& I, std::size_t k, Eigen::Index p,
+                      Eigen::Index q) {
     const std::size_t L = static_cast<std::size_t>(I.taps);
     cplx acc{};
     for (std::size_t t = 0; t < L; ++t) {
         const double wt = I.tapW[k * L + t];
         if (wt == 0.0) continue;
         const int j = I.tap0[k] + static_cast<int>(t);
-        const cplx v = j >= 0 ? A[static_cast<std::size_t>(j - g.j0)](p, q)
-                              : std::conj(A[static_cast<std::size_t>(-j - g.j0)](p, q));
+        const cplx v = j >= 0 ? A[static_cast<std::size_t>(j)](p, q)
+                              : std::conj(A[static_cast<std::size_t>(-j)](p, q));
         acc += wt * v;
     }
     return acc;
 }
 
-// Constant-count segments of the MODEL §4.2 rule. With p propagating modes (α_0 = 0 always counts), the rule gives
-// N_b = clamp(p + extraEvanescent, 3, Nmax) for f in (B_{p−1}, B_p], B_m = α_m c/(2π R_max); the last segment is
-// open-ended. Consecutive segments with equal count are merged. The anchor range of each segment covers its bins plus
-// the kernel taps on either side; negative indices are needed only by the segment that holds DC.
-void buildSegments(FrontPath::Impl& I) {
-    double Rmax = 0.0;
-    for (const Section& s : I.wall.sections) Rmax = std::max(Rmax, s.R);
-    I.segs.clear();
-    double lo = 0.0;
-    for (int p = 1; p <= I.Nmax; ++p) {
-        const bool last = p == I.Nmax;
-        const double hi = last ? std::numeric_limits<double>::infinity()
-                               : I.alpha[static_cast<std::size_t>(p)] * I.air.c / (kTwoPi * Rmax);
-        const int N = modeCount(p, I.opt.extraEvanescent, I.Nmax);
-        if (I.segs.empty() || I.segs.back().N != N) {
-            AnchorSegment g;
-            g.fLo = lo;
-            g.N = N;
-            I.segs.push_back(g);
-        }
-        I.segs.back().fHi = hi;
-        lo = hi;
-    }
-    const double df = I.anchorHz;
-    const double halfTaps = 0.5 * static_cast<double>(I.taps);
-    for (AnchorSegment& g : I.segs) {
-        const double jLo = std::floor(g.fLo / df) - halfTaps;
-        const double jHi = std::isinf(g.fHi) ? static_cast<double>(I.anchorMax)
-                                             : std::ceil(g.fHi / df) + halfTaps + 1.0;
-        g.j0 = std::max(0, static_cast<int>(jLo));
-        g.j1 = std::min(I.anchorMax, static_cast<int>(jHi));
-    }
-    // Segments that start above the anchored band hold no bin and need no anchors.
-    I.segs.erase(std::remove_if(I.segs.begin(), I.segs.end(), [](const AnchorSegment& g) { return g.j0 > g.j1; }),
-                 I.segs.end());
-}
-
-// Inverse of each contracting junction block, once per duct-mode count of the segments. The block depends on the
-// geometry and N only, so the per-anchor solve reuses it instead of inverting it at every anchor (solver.cpp).
-void inverseJunctions(FrontPath::Impl& I) {
-    I.contractingInv.assign(static_cast<std::size_t>(I.Nmax) + 1, {});
-    for (const AnchorSegment& g : I.segs) {
-        std::vector<CMat>& inv = I.contractingInv[static_cast<std::size_t>(g.N)];
-        if (!inv.empty()) continue;
-        inv.resize(I.planes.size());
-        for (std::size_t p = 0; p < I.planes.size(); ++p) {
-            if (!I.planes[p].expanding) inv[p] = I.planes[p].M.topLeftCorner(g.N, g.N).inverse();
-        }
-    }
-}
-
-// Exact solves at every anchor of every segment (MODEL §4.2), each with its segment's count. The DC anchor is the
-// front-load zero and the aperture limit Re T(f_lo).
+// Exact solves at every anchor j = 0…anchorMax (MODEL §4.2). The DC anchor is the front-load zero and the aperture
+// limit Re T(f_lo); the others carry the transit-delay removal e^{+jω_j τ_s}.
 void computeAnchors(FrontPath::Impl& I) {
     const Eigen::Index M = static_cast<Eigen::Index>(I.M);
-    const Eigen::Index Na = static_cast<Eigen::Index>(I.Nmax);
-    for (AnchorSegment& g : I.segs) {
-        const std::size_t n = static_cast<std::size_t>(g.j1 - g.j0 + 1);
-        g.zf.assign(n, CMat::Zero(M, M));
-        g.t.assign(n, CMat::Zero(Na, M));
-        if (M == 0) continue;
-        for (std::size_t i = 0; i < n; ++i) {
-            const int j = g.j0 + static_cast<int>(i);
-            if (j == 0) {
-                BinSolution lo;
-                solveAtOmega(I, kTwoPi * kLowFrequencyHz, g.N, lo, false);
-                g.t[i] = lo.T.real().cast<cplx>();
-                continue;
-            }
-            const double omega = kTwoPi * I.anchorHz * static_cast<double>(j);
-            BinSolution st;
-            solveAtOmega(I, omega, g.N, st, false);
-            const cplx rot = std::exp(kJ * (omega * I.tauS));
-            g.zf[i] = st.Zf * rot;
-            g.t[i] = st.T * rot;
+    const Eigen::Index Nap = static_cast<Eigen::Index>(I.secN.back());
+    const std::size_t NA = static_cast<std::size_t>(I.anchorMax) + 1;
+    I.zf.assign(NA, CMat::Zero(M, M));
+    I.t.assign(NA, CMat::Zero(Nap, M));
+    if (M == 0) return;
+    // Anchor j writes only zf[j] and t[j] and reads only the immutable setup (I is not modified by solveAtOmega), so the
+    // anchors are independent: any executor gives the same values (WaveguideOptions::parallelFor).
+    const auto solveAnchor = [&I](int j) {
+        const std::size_t ji = static_cast<std::size_t>(j);
+        if (j == 0) {
+            BinSolution lo;
+            solveAtOmega(I, kTwoPi * kLowFrequencyHz, lo, false);
+            I.t[ji] = lo.T.real().cast<cplx>();
+            return;
         }
+        const double omega = kTwoPi * I.anchorHz * static_cast<double>(j);
+        BinSolution st;
+        solveAtOmega(I, omega, st, false);
+        const cplx rot = std::exp(kJ * (omega * I.tauS));
+        I.zf[ji] = st.Zf * rot;
+        I.t[ji] = st.T * rot;
+    };
+    if (I.opt.parallelFor) {
+        I.opt.parallelFor(I.anchorMax + 1, solveAnchor);
+    } else {
+        for (int j = 0; j <= I.anchorMax; ++j) solveAnchor(j);
     }
 }
 
@@ -180,7 +154,7 @@ double cavityResonance(const FrontPath::Impl& I) {
     double prevIm = 0.0, prevF = 0.0;
     bool have = false;
     for (std::size_t k = 1; k < nb; ++k) {
-        const cplx z = interpolateEntry(I, k, true, 0, 0) * std::exp(-kJ * (I.grid.omega(k) * I.tauS));
+        const cplx z = interpolateEntry(I.zf, I, k, 0, 0) * std::exp(-kJ * (I.grid.omega(k) * I.tauS));
         const double im = z.imag();
         const double f = I.grid.frequency(k);
         if (have && prevIm > 0.0 && im <= 0.0) {
@@ -230,6 +204,7 @@ FrontPath::FrontPath(const CabinetConfig& c, int driverIndex, const structure::S
         I.J0alpha[i] = j0;
     }
 
+    setSectionCounts(I, fMax);
     buildPlanes(I, makeSamples(modes));
 
     I.anchorHz = opt.anchorSpacingHz > 0.0 ? opt.anchorSpacingHz : 20.0;
@@ -241,8 +216,6 @@ FrontPath::FrontPath(const CabinetConfig& c, int driverIndex, const structure::S
     I.tauS = (I.wall.apertureZ - I.wall.flatZ) / air.c;
     I.anchorFmax = fMax;
     I.anchorMax = static_cast<int>(std::ceil(fMax / I.anchorHz)) + L / 2 + 1;
-    buildSegments(I);
-    inverseJunctions(I);
     computeAnchors(I);
 }
 
@@ -265,33 +238,15 @@ void FrontPath::bindGrid(const FrequencyGrid& grid) {
     const std::size_t K = grid.numBins();
     const std::size_t L = static_cast<std::size_t>(I.taps);
     I.tap0.assign(K, 0);
-    I.binSeg.assign(K, 0);
     I.tapW.assign(K * L, 0.0);
     for (std::size_t k = 0; k < K; ++k) {
-        // The bin's segment is the one with the MODEL §4.2 count at this bin (the same rule that built the segments).
-        // DC has no propagating mode (α_0 = 0 is not below k·R_max = 0), so its count is the rule's floor, which no
-        // segment carries. Bin 0 takes the first segment: its kernel weight on the DC anchor is 1, and that anchor is
-        // the aperture limit (the same value the first segment's count gives at 1 Hz).
-        const int N = modesAtBin(I, k);
-        std::size_t s = 0;
-        while (s < I.segs.size() && I.segs[s].N != N) ++s;
-        if (s == I.segs.size()) {
-            if (k != 0) throw std::logic_error("FrontPath::bindGrid: bin count has no anchor segment");
-            s = 0;
-        }
-        I.binSeg[k] = static_cast<int>(s);
-        const AnchorSegment& g = I.segs[s];
-
         const double x = grid.frequency(k) / I.anchorHz;  // bin position in anchor units
         const int centre = static_cast<int>(std::floor(x));
         const int first = centre - I.taps / 2 + 1;       // taps first … first+L−1, all within |x − j| < L/2
-        I.tap0[k] = first;
-        for (int j = first; j < first + I.taps; ++j) {
-            const int idx = j >= 0 ? j : -j;
-            if (idx < g.j0 || idx > g.j1 || (j < 0 && g.j0 != 0)) {
-                throw std::logic_error("FrontPath::bindGrid: kernel tap outside the anchors of its segment");
-            }
+        if (first < -I.anchorMax || first + I.taps - 1 > I.anchorMax) {
+            throw std::logic_error("FrontPath::bindGrid: kernel tap outside the anchored band");
         }
+        I.tap0[k] = first;
         for (std::size_t t = 0; t < L; ++t) {
             const double d = x - static_cast<double>(first + static_cast<int>(t));
             I.tapW[k * L + t] = kaiserSinc(d, 0.5 * static_cast<double>(I.taps), I.beta, I.i0Beta);
@@ -305,14 +260,14 @@ const FrontPathGeometry& FrontPath::geometry() const { return impl_->geom; }
 
 int FrontPath::numStructuralModes() const { return impl_->M; }
 
-int FrontPath::numApertureModes() const { return impl_->Nmax; }
+int FrontPath::numApertureModes() const { return impl_->secN.back(); }
 
 void FrontPath::frontLoad(std::size_t k, std::vector<cplx>& Zf) const {
     const Impl& I = *impl_;
     const std::size_t M = static_cast<std::size_t>(I.M);
     Zf.assign(M * M, cplx{});
     if (k == 0 || M == 0 || !I.bound) return;  // Zf(0) = 0 exactly (mass-like load)
-    const CMat Z = interpolateAnchors(I, k, true) * std::exp(-kJ * (I.grid.omega(k) * I.tauS));
+    const CMat Z = interpolate(I.zf, I, k) * std::exp(-kJ * (I.grid.omega(k) * I.tauS));
     for (std::size_t p = 0; p < M; ++p) {
         for (std::size_t q = 0; q < M; ++q) Zf[p * M + q] = Z(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(q));
     }
@@ -320,12 +275,12 @@ void FrontPath::frontLoad(std::size_t k, std::vector<cplx>& Zf) const {
 
 void FrontPath::apertureTransfer(std::size_t k, std::vector<cplx>& T) const {
     const Impl& I = *impl_;
-    const std::size_t Na = static_cast<std::size_t>(I.Nmax);
+    const std::size_t Na = static_cast<std::size_t>(I.secN.back());
     const std::size_t M = static_cast<std::size_t>(I.M);
     T.assign(Na * M, cplx{});
     if (M == 0 || !I.bound) return;
     // T(0) is the DC limit Re T(f_lo) (see header); the restore factor is 1 at DC.
-    const CMat Tk = interpolateAnchors(I, k, false) * std::exp(-kJ * (I.grid.omega(k) * I.tauS));
+    const CMat Tk = interpolate(I.t, I, k) * std::exp(-kJ * (I.grid.omega(k) * I.tauS));
     for (std::size_t p = 0; p < Na; ++p) {
         for (std::size_t q = 0; q < M; ++q) T[p * M + q] = Tk(static_cast<Eigen::Index>(p), static_cast<Eigen::Index>(q));
     }
@@ -335,7 +290,8 @@ std::vector<std::function<double(double)>> FrontPath::apertureProfiles() const {
     const Impl& I = *impl_;
     const double a = I.wall.apertureR;
     std::vector<std::function<double(double)>> out;
-    for (int m = 0; m < I.Nmax; ++m) {
+    const int Na = I.secN.back();
+    for (int m = 0; m < Na; ++m) {
         const double al = I.alpha[static_cast<std::size_t>(m)];
         const double j0a = I.J0alpha[static_cast<std::size_t>(m)];
         out.push_back([al, j0a, a](double r) {
@@ -363,42 +319,35 @@ std::vector<std::size_t> FrontPath::interiorMicOperator(const std::vector<Vec3>&
     if (!I.bound || M == 0 || pts.empty()) return outside;
     const std::size_t Q = std::min(pts.size(), w.size());
 
-    // One solve per anchor of every segment; all points are evaluated from the same back-face state. The combined
-    // vector per anchor is c_j[n] = Σ_q w_q (α p_q[n] + (1 − α) g_q[n]), which the kernel interpolates like any value.
-    std::vector<std::vector<cplx>> c(I.segs.size());
+    // One solve per anchor; all points are evaluated from the same back-face state. The combined vector per anchor is
+    // c_j[n] = Σ_q w_q (α p_q[n] + (1 − α) g_q[n]), which the kernel interpolates like any anchor value.
+    const std::size_t NA = static_cast<std::size_t>(I.anchorMax) + 1;
+    std::vector<cplx> c(NA * M, cplx{});
     std::vector<bool> inside(Q, false);
     std::vector<cplx> pr, gr;
-    for (std::size_t s = 0; s < I.segs.size(); ++s) {
-        const AnchorSegment& g = I.segs[s];
-        const std::size_t n = static_cast<std::size_t>(g.j1 - g.j0 + 1);
-        c[s].assign(n * M, cplx{});
-        for (std::size_t i = 0; i < n; ++i) {
-            const int j = g.j0 + static_cast<int>(i);
-            const double omega = j == 0 ? kTwoPi * kLowFrequencyHz : kTwoPi * I.anchorHz * static_cast<double>(j);
-            BinSolution st;
-            solveAtOmega(I, omega, g.N, st, true);
-            for (std::size_t q = 0; q < Q; ++q) {
-                if (!evaluateInterior(I, omega, st, pts[q], axisLocal, pr, gr)) continue;
-                inside[q] = true;
-                for (std::size_t m = 0; m < M; ++m) c[s][i * M + m] += w[q] * (alpha * pr[m] + (1.0 - alpha) * gr[m]);
-            }
+    for (std::size_t j = 0; j < NA; ++j) {
+        const double omega = j == 0 ? kTwoPi * kLowFrequencyHz : kTwoPi * I.anchorHz * static_cast<double>(j);
+        BinSolution st;
+        solveAtOmega(I, omega, st, true);
+        for (std::size_t q = 0; q < Q; ++q) {
+            if (!evaluateInterior(I, omega, st, pts[q], axisLocal, pr, gr)) continue;
+            inside[q] = true;
+            for (std::size_t m = 0; m < M; ++m) c[j * M + m] += w[q] * (alpha * pr[m] + (1.0 - alpha) * gr[m]);
         }
     }
     for (std::size_t q = 0; q < Q; ++q) {
         if (!inside[q]) outside.push_back(q);
     }
 
-    // Bin 0 is zero (no field at DC); bins k ≥ 1 interpolate their segment's anchors with the bound kernel.
+    // Bin 0 is zero (no field at DC); bins k ≥ 1 interpolate the anchors with the bound kernel.
     for (std::size_t k = 1; k < K; ++k) {
-        const std::size_t s = static_cast<std::size_t>(I.binSeg[k]);
-        const AnchorSegment& g = I.segs[s];
         for (std::size_t t = 0; t < L; ++t) {
             const double wt = I.tapW[k * L + t];
             if (wt == 0.0) continue;
             const int j = I.tap0[k] + static_cast<int>(t);
-            const std::size_t ia = static_cast<std::size_t>((j >= 0 ? j : -j) - g.j0);
+            const std::size_t ia = static_cast<std::size_t>(j >= 0 ? j : -j);
             for (std::size_t m = 0; m < M; ++m) {
-                const cplx v = c[s][ia * M + m];
+                const cplx v = c[ia * M + m];
                 op[k * M + m] += wt * (j >= 0 ? v : std::conj(v));
             }
         }

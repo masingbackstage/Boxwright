@@ -4,12 +4,15 @@
 //
 // Conventions (MODEL §0): e^{+jωt}; forward (toward the listener) waves carry e^{−jk_m z}; z increases toward
 // the listener; Im k_m ≤ 0.
-//  * Modal state at a plane: P (pressure amplitudes, Pa) and U (volume-flow amplitudes, m³/s), each N×M with
+//  * Duct-mode count per section (MODEL §4.2): N_s = clamp(p_s + extraEvanescent, 3, Nmax), p_s = propagating modes of
+//    section s at f_max. It is frequency-independent: secN holds the counts (frontpath.cpp), so the exact solution is a
+//    single smooth function of frequency and no count changes inside the band.
+//  * Modal state at a plane: P (pressure amplitudes, Pa) and U (volume-flow amplitudes, m³/s), each N_s×M with
 //    column j = structural mode j driven at unit modal velocity. U_m = ∫ u ψ_m dS, i.e. u = Σ_m (U_m/S) ψ_m.
 //  * Section modes ψ_m(r) = J0(α_m r/R)/J0(α_m) (ψ_0 = 1), (1/S)∫ψ_m ψ_n dS = δ_mn, S = πR², α_m = zeros of J1.
 //  * A radiator sample i with volume displacement Q_{i,j} = normalDisp_{j,i}·dS_i injects the flow
 //    Q_{i,j}·ψ_m(r_i) per unit modal velocity of structural mode j into the WIDE side of its junction.
-//  * F = −Zf·a: the fluid force on the structural modes; Zf = Σ_p Src_p^T · P_wide(p) (reciprocal, symmetric).
+//  * F = −Zf·a: the fluid force on the structural modes; Zf = Σ_p Src_p^T · P_p (reciprocal, symmetric).
 #include <Eigen/Dense>
 #include <algorithm>
 #include <cstddef>
@@ -42,28 +45,24 @@ struct Wall {
     double radiatorTopZ = 0.0;      // h_sur
 };
 
-// Junction at plane p (MODEL §4.2 step 3). Plane 0 = flattened cap (source only). Plane p in 1..P−1 joins
-// section p−1 (back) and section p (front). Plane P = aperture (neither junction nor source).
+// Junction at plane p (MODEL §4.2 step 3). Plane 0 = flattened cap (source only). Plane p in 1..S−1 joins section
+// p−1 (back) and section p (front). Plane S = aperture (neither junction nor source).
+//
+// M(n,m) = (1/S_n)∫_{disk n} ψ^narrow_n ψ^wide_m dS, the Galerkin projection of the wide modes onto the narrow disk.
+// Rows index the narrow section's modes, columns the wide section's modes:
+//   P_narrow = M·P_wide,   U_wide = Mᵀ·U_narrow + Src   (the flow of the wide annulus is a source or rigid).
+// Expanding (narrow = back section, wide = front section): M is N_{p−1}×N_p. Rectangular: the count sweep
+//   (frontpath.cpp) keeps N_{p−1} ≤ N_p, so no inversion is needed.
+// Contracting (narrow = front section, wide = back section): the sweep makes N_{p−1} = N_p, so M is square and
+//   Minv = M⁻¹ is stored. (Unequal counts at a contracting step would make the system singular for the wide count
+//   above the narrow count, which the sweep excludes.)
 struct Junction {
-    bool hasJunction = false;  // p in 1..P−1
-    bool expanding = true;     // back radius ≤ front radius (the front side is the wide one)
-    bool wideIsBack = false;   // contracting steps: the wide side is the back section
-    // Expanding (back narrow): A_nm = (1/S_b)∫_{disk b} ψ^b_n ψ^f_m, so that P_b = A P_f and U_f = Aᵀ U_b + Src.
-    // Contracting (front narrow): B_nm = (1/S_f)∫_{disk f} ψ^f_n ψ^b_m, so that P_f = B P_b and U_b = Bᵀ U_f + Src.
-    // Stored Nmax×Nmax; identity when the two radii are equal.
-    CMat M;
-    CMat Src;                  // Nmax×M source projection Σ_i sign·Q_{i,j} ψ^wide_m(r_i) on the wide side
+    bool hasJunction = false;  // p in 1..S−1
+    bool expanding = true;     // front section radius ≥ back section radius (the front section is the wide one)
+    CMat M;                    // see above
+    CMat Minv;                 // contracting junctions only
+    CMat Src;                  // N_p×M source projection Σ_i sign·Q_{i,j} ψ^wide_m(r_i) on the wide section p
     bool hasSource = false;
-};
-
-// One constant-count segment of the MODEL §4.2 duct-mode rule (frontpath.cpp). Its anchors are solved with the
-// segment's own count N, so the interpolant of a bin never straddles a count change: the exact solution jumps there.
-struct AnchorSegment {
-    double fLo = 0.0, fHi = 0.0;   // frequency span of the segment (Hz); fHi = ∞ for the last
-    int N = 0;                     // duct-mode count of the segment
-    int j0 = 0, j1 = -1;           // stored anchor indices j0…j1 (j0 = 0 whenever negative taps occur)
-    std::vector<CMat> zf;          // per anchor (index j − j0): M×M front load (N·s/m), delay removed
-    std::vector<CMat> t;           // per anchor: Nmax×M aperture transfer per unit modal velocity, delay removed
 };
 
 struct FrontPath::Impl {
@@ -72,39 +71,39 @@ struct FrontPath::Impl {
     Air air;
     FrequencyGrid grid;
     int M = 0;     // structural modes
-    int Nmax = 0;  // duct modes, capped by opt.maxModes
+    int Nmax = 0;  // duct-mode cap (opt.maxModes): size of the Bessel-zero tables
     Wall wall;
-    std::vector<Junction> planes;  // size P+1
+    // Duct-mode count per section, back → front (MODEL §4.2, frontpath.cpp). secN.back() is the aperture count N_ap.
+    std::vector<int> secN;
+    std::vector<Junction> planes;  // size S+1
     std::vector<double> alpha;     // α_m, m < Nmax
     std::vector<double> J0alpha;   // J0(α_m), m < Nmax
     double tauS = 0.0;             // transit delay removed before interpolation (s)
-    // Absolute anchors (MODEL §4.2): exact solves at f_j = j·anchorHz for j = 0…anchorMax. j = 0 is the DC
-    // anchor (Zf = 0, T = Re T(f_lo)). Stored with the transit delay removed, A_j = X(f_j)·e^{+jω_j τ_s}. Negative
-    // indices use the Hermitian symmetry X(−f) = X(f)* of real impulse responses.
+    // Absolute anchors (MODEL §4.2): one exact solve at each f_j = j·anchorHz, j = 0…anchorMax, for the whole band.
+    // Stored with the transit delay removed: zf[j] = Z^f(f_j)·e^{+jω_j τ_s} (M×M), t[j] = T(f_j)·e^{+jω_j τ_s}
+    // (N_ap×M). j = 0 is the DC anchor: zf = 0 and t = Re T(f_lo). Negative kernel indices use the Hermitian symmetry
+    // X(−f) = X(f)* of real impulse responses.
     double anchorHz = 20.0;        // Δf_a
     int taps = 12;                 // L (even), Kaiser-windowed sinc taps per bin
     double beta = 8.0;             // Kaiser β
     double i0Beta = 1.0;           // I0(β)
-    int anchorMax = 0;            // largest anchor index j
-    double anchorFmax = 0.0;      // fMax covered by the anchors (Hz)
-    std::vector<AnchorSegment> segs;  // constant-count segments of the anchors, ascending in frequency
-    // Per duct-mode count N (index N): inverse of each contracting junction block, by plane. The block depends on the
-    // geometry and N only, so it is inverted once (frontpath.cpp) and reused by every anchor solve (solver.cpp).
-    std::vector<std::vector<CMat>> contractingInv;
-    // Bound grid (bindGrid): `grid` is the bound grid; per bin its segment, first tap index and L kernel weights.
+    int anchorMax = 0;             // largest anchor index j
+    double anchorFmax = 0.0;       // fMax covered by the anchors (Hz)
+    std::vector<CMat> zf;          // per anchor j = 0…anchorMax: M×M front load (N·s/m), delay removed
+    std::vector<CMat> t;           // per anchor: N_ap×M aperture transfer per unit modal velocity, delay removed
+    // Bound grid (bindGrid): per bin the first tap index and L kernel weights.
     bool bound = false;
-    std::vector<int> binSeg;       // per bin: index into segs
     std::vector<int> tap0;         // per bin
     std::vector<double> tapW;      // K×L, row-major
     double cavityHz = 0.0;         // MODEL §4.4 front-cavity resonance (0 if none), computed at bindGrid
 };
 
-// Full solution at one bin, exact (no decimation). `Pback`/`Ubk` hold the back-face state of every section
-// (N×M), used by interiorField.
+// Full solution at one bin, exact (no decimation). `N` is the aperture count N_ap. `Pback`/`Ubk` hold the back-face
+// state of every section (N_s×M), used by interiorField.
 struct BinSolution {
     int N = 0;
     CMat Zf;  // M×M
-    CMat T;   // N×M
+    CMat T;   // N_ap×M
     std::vector<CMat> Pback, Ubk;
 };
 
@@ -122,6 +121,7 @@ std::vector<RadiatorSample> makeSamples(const structure::StructuralModes& modes)
 // Junction matrices, duct-mode sampling and source projections; implemented in junction.cpp.
 // Galerkin projection G(n,m) = (1/S_n)∫_{disk R_n} ψ^{R_n}_n ψ^{R_w}_m dS (closed form, MODEL §4.2).
 double junctionProjection(double Rn, double Rw, int n, int m);
+// Requires I.secN (the per-section counts) to be set.
 void buildPlanes(FrontPath::Impl& I, const std::vector<RadiatorSample>& samples);
 
 // MODEL §4.2 duct-mode count from the number of propagating modes: clamp(propagating + extraEvanescent, 3, Nmax).
@@ -130,15 +130,10 @@ inline int modeCount(int propagating, int extraEvanescent, int Nmax) {
     return std::min(Nmax, std::max(3, propagating + extraEvanescent));
 }
 
-// Number of duct modes N_b at angular frequency ω (MODEL §4.2: propagating modes + extraEvanescent, clamped to
-// [3, Nmax]). It steps at each duct cutoff (see solver.cpp). modesAtBin is the grid-bin form.
-int modesAtOmega(const FrontPath::Impl& I, double omega);
-int modesAtBin(const FrontPath::Impl& I, std::size_t bin);
-
-// Exact solve at angular frequency ω with N duct modes (solver.cpp). `wantState` also fills Pback/Ubk. ω = 0 leaves
-// `out` empty. The count is an argument so that anchors can be solved with their segment's count (frontpath.cpp).
-void solveAtOmega(const FrontPath::Impl& I, double omega, int N, BinSolution& out, bool wantState);
-// Exact solve at a grid bin, with the MODEL §4.2 count of that bin.
+// Exact solve at angular frequency ω with the per-section counts I.secN (solver.cpp). `wantState` also fills
+// Pback/Ubk. ω = 0 leaves `out` empty (the caller handles DC).
+void solveAtOmega(const FrontPath::Impl& I, double omega, BinSolution& out, bool wantState);
+// Exact solve at a grid bin (solver.cpp).
 void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, bool wantState);
 
 // Interior field at a point from an already solved state (solver.cpp). Returns false outside the stair-case.
