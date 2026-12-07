@@ -37,3 +37,22 @@ if(BW_BUILD_TESTS)
                                                    BW_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   catch_discover_tests(bw_core_tests DISCOVERY_MODE PRE_TEST)
 endif()
+
+# Constraint test 7b (MODEL §16): link-time probes against the synth target alone. The "ok" probe must build
+# and run; the "bad" probe references configuration code and must fail to link (WILL_FAIL).
+if(BW_BUILD_TESTS)
+  add_executable(bw_synth_probe_ok probes/synth_probe_ok.cpp)
+  target_link_libraries(bw_synth_probe_ok PRIVATE bw_synth bw_flags)
+  add_test(NAME "test7b: probe linked only against synth builds and runs" COMMAND bw_synth_probe_ok)
+  set_tests_properties("test7b: probe linked only against synth builds and runs" PROPERTIES LABELS "validation")
+
+  # The bad probe is compiled as part of the normal build (so the expected failure can only be the link step).
+  add_library(bw_synth_probe_bad_compiles OBJECT probes/synth_probe_bad.cpp)
+  target_link_libraries(bw_synth_probe_bad_compiles PRIVATE bw_synth bw_flags)
+  add_executable(bw_synth_probe_bad EXCLUDE_FROM_ALL probes/synth_probe_bad.cpp)
+  target_link_libraries(bw_synth_probe_bad PRIVATE bw_synth bw_flags)
+  add_test(NAME "test7b: probe using config code linked only against synth fails to link"
+           COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target bw_synth_probe_bad --config $<CONFIG>)
+  set_tests_properties("test7b: probe using config code linked only against synth fails to link"
+                       PROPERTIES WILL_FAIL TRUE LABELS "validation")
+endif()
