@@ -291,7 +291,7 @@ TEST_CASE("low frequency: closed-box rear load below f_switch/2 within 0.5 % of 
     CHECK(worst <= 0.005);
 }
 
-TEST_CASE("timing: rearImpedance over 4097 bins of nfft 8192 at 48 kHz", "[cavity][timing][!shouldfail]") {
+TEST_CASE("timing: rearImpedance over 4097 bins of nfft 8192 at 48 kHz", "[cavity][timing]") {
     const Air air = makeAir(20.0);
 #ifdef NDEBUG
     const char* build = "release";

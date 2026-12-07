@@ -199,6 +199,11 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
         s.lambdaN.push_back(normOf(m.nx, m.ny, m.nz));
         s.modeWeight.push_back(s.nPatch == 0 ? 1.0 - s.crossoverWeight(m.frequency) : 1.0);
     }
+    for (int n = 1; n < M; ++n) {  // contiguous per-mode constants for the modal sums (index n−1)
+        s.modeWn2.push_back(s.omegaN[n] * s.omegaN[n]);
+        s.modeTwoDelta.push_back(2.0 * s.modeInfo[n].decay);
+        s.modeWt.push_back(s.modeWeight[n]);
+    }
 
     // Disk quadrature sized to the largest in-plane wavenumber times the disk radius (MODEL §5.2 item 3).
     double kMaxA = 0.0;
@@ -233,7 +238,7 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
         for (int b = a; b < NP; ++b) {
             const std::size_t t = s.tri(a, b);
             for (int n = 1; n < M; ++n)
-                s.pairData[t * s.nModes1 + (n - 1)] =
+                s.pairData[static_cast<std::size_t>(n - 1) * npairs + t] =
                     psi[static_cast<std::size_t>(n) * NP + a] * psi[static_cast<std::size_t>(n) * NP + b] /
                     s.lambdaN[n];
         }
@@ -258,7 +263,8 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
             const std::size_t t = s.tri(i, j);
             double S = 0.0;  // (ρc²/V) Σ_{n≠0 kept} w_n ψ̄_i ψ̄_j / (Λ_n ω_n²), w_n = modal weight (MODEL §5.4)
             for (int n = 1; n < M; ++n)
-                S += s.modeWeight[n] * s.pairData[t * s.nModes1 + (n - 1)] / (s.omegaN[n] * s.omegaN[n]);
+                S += s.modeWeight[n] * s.pairData[static_cast<std::size_t>(n - 1) * npairs + t] /
+                     (s.omegaN[n] * s.omegaN[n]);
             S *= kV;
             // Continuum static mass ∫ r ρ/ω'² dω' including the tail (MODEL §5.4 residual); zero without it.
             if (s.closedCont) S += s.contStatic[t];

@@ -71,10 +71,15 @@ struct CavityModel::Impl {
     std::vector<double> lambdaN;        // Λ_n (MODEL §5.2)
     // Modal weight of each retained mode: 1 − r(f_n) for a closed box (MODEL §5.4), 1 for openings. Index 0 is 1.
     std::vector<double> modeWeight;
-    int nModes1 = 0;                    // number of non-zero retained modes (size of pairData rows)
+    int nModes1 = 0;                    // number of non-zero retained modes
 
-    // Mode products for every port pair a ≤ b and non-zero mode n:
-    //   pairData[tri(a,b)·nModes1 + (n−1)] = ψ̄_{n,a}·ψ̄_{n,b} / Λ_n      (MODEL §5.2, §5.5)
+    // Per non-zero retained mode n = 1…nModes1, stored at index n−1 so that the modal sums read contiguous arrays:
+    // ω_n², 2δ_n and the closed-box modal weight (MODEL §5.2–§5.4). Filled once at construction.
+    std::vector<double> modeWn2, modeTwoDelta, modeWt;
+
+    // Mode products for every port pair a ≤ b and non-zero mode n, mode-major:
+    //   pairData[(n−1)·nPairs + tri(a,b)] = ψ̄_{n,a}·ψ̄_{n,b} / Λ_n,   nPairs = nPort(nPort+1)/2   (MODEL §5.2, §5.5)
+    // Mode-major, so that the modal sums update all pairs of one mode contiguously (evaluate.cpp).
     std::vector<double> pairData;
 
     // Truncation residual mass M_res (MODEL §5.2), nDrv×nDrv, kg/m⁴ (Pa·s²/m³).
