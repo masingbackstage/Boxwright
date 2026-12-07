@@ -56,6 +56,7 @@ void printDiagnostics(const bw::IrResult& r) {
     std::printf("truncated energy   %.1f dB\n", d.truncatedEnergyDb);
     std::printf("applied gain       %.6g\n", d.appliedGain);
     std::printf("generate time      %.2f ms\n", d.generateMs);
+    for (const auto& st : d.stageMs) std::printf("  %-26s %10.2f ms\n", st.stage.c_str(), st.ms);
     std::printf("cavity modes      ");
     for (const auto& m : d.lowestCavityModes) std::printf(" (%d,%d,%d) %.0f Hz;", m.nx, m.ny, m.nz, m.frequency);
     std::printf("\ncone modes        ");

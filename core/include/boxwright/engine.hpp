@@ -34,6 +34,9 @@ struct Diagnostics {
     double truncatedEnergyDb = 0;
     double appliedGain = 1.0;
     double generateMs = 0;             // wall time of generate()
+    // Wall time per stage, summed over the FFT-doubling iterations (cached stages cost ~0). Additive field.
+    struct StageTime { std::string stage; double ms; };
+    std::vector<StageTime> stageMs;
     std::vector<std::string> warnings;
 };
 

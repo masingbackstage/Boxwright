@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "boxwright/cavity/cavity.hpp"
@@ -80,6 +81,121 @@ struct RearRadiation {
     double fOpen = 0;
 };
 
+// Structural modal reduction of one front path on one grid (MODEL §6.1). Per bin, the cone-mode system
+// (Z_0 + diag(in-vacuo modal impedances) + Z^f) A = [φ_vc, q] is solved once and kept as the scalars of the
+// reduced driver equations and as aperture-space vectors T·A. It depends on the speaker, the front path and the
+// grid only, so cavity, mic, amp and wiring changes never repeat it (MODEL §12.1: L1 layer).
+// Worker threads for the per-bin modal reduction (ARCHITECTURE §4.2: a small fixed pool, bins partitioned).
+constexpr unsigned kReductionThreads = 4;
+constexpr bool kReuseEvenBins = false;
+
+struct ModalReduction {
+    int nfft = 0, M = 0, Nap = 0;
+    bool keepA = false;                       // full modal vectors kept (needed for an interior mic)
+    std::vector<cplx> alpha, alphaP, b, c;    // [k]: q·A_φ, φ·A_q, q·A_q, φ·A_φ
+    std::vector<cplx> tPhi, tQ;               // [k·Nap + m]: (T A_φ)_m, (T A_q)_m
+    std::vector<cplx> aPhi, aQ;               // [k·M + n] when keepA
+    std::vector<unsigned char> ok;            // 0: singular bin
+};
+
+void reduceBins(const waveguide::FrontPath& fp, const structure::StructuralModes& modes, const SpeakerPreset& sp,
+                const driver::DerivedTS& ts, const FrequencyGrid& grid, ModalReduction& R, std::size_t k0,
+                std::size_t k1, std::size_t step, std::size_t offset) {
+    const int M = R.M, Nap = R.Nap;
+    std::vector<cplx> Zf, Zmod, rhs, T;
+    for (std::size_t k = k0 + offset; k < k1; k += step) {
+        if (k == 0) { R.ok[0] = 0; continue; }
+        const double w = grid.omega(k);
+        fp.frontLoad(k, Zf);
+        Zmod.assign(Zf.begin(), Zf.begin() + static_cast<std::ptrdiff_t>(M) * M);
+        Zmod[0] += driver::rigidModeImpedance(sp, ts, w);
+        for (int n = 1; n < M; ++n)
+            Zmod[n * M + n] += modes.modalMass[n] *
+                               (kJ * w + modes.omega[n] * modes.omega[n] * cplx{1.0, modes.lossFactor[n]} / (kJ * w));
+        rhs.assign(static_cast<std::size_t>(M) * 2, cplx{});
+        for (int n = 0; n < M; ++n) {
+            rhs[n * 2 + 0] = modes.neckDisp[n];
+            rhs[n * 2 + 1] = modes.volumeDisp[n];
+        }
+        if (!linalg::solve(Zmod, M, rhs, 2)) { R.ok[k] = 0; continue; }
+        cplx al{}, alp{}, bb{}, cc{};
+        for (int n = 0; n < M; ++n) {
+            const cplx ap = rhs[n * 2 + 0], aq = rhs[n * 2 + 1];
+            al += modes.volumeDisp[n] * ap;
+            alp += modes.neckDisp[n] * aq;
+            bb += modes.volumeDisp[n] * aq;
+            cc += modes.neckDisp[n] * ap;
+            if (R.keepA) {
+                R.aPhi[k * M + n] = ap;
+                R.aQ[k * M + n] = aq;
+            }
+        }
+        R.alpha[k] = al; R.alphaP[k] = alp; R.b[k] = bb; R.c[k] = cc;
+        fp.apertureTransfer(k, T);
+        for (int m = 0; m < Nap; ++m) {
+            cplx sp_{}, sq{};
+            for (int n = 0; n < M; ++n) {
+                sp_ += T[m * M + n] * rhs[n * 2 + 0];
+                sq += T[m * M + n] * rhs[n * 2 + 1];
+            }
+            R.tPhi[k * Nap + m] = sp_;
+            R.tQ[k * Nap + m] = sq;
+        }
+        R.ok[k] = 1;
+    }
+}
+
+// Builds the reduction for `grid`. If `prev` holds the same front path on the grid of half the size, its bins are
+// the even bins of the new grid (identical frequencies, identical arithmetic) and are copied; only odd bins are
+// solved. Bins are independent, so they are split across up to `threads` workers without changing any result
+// (MODEL §11.5).
+std::shared_ptr<ModalReduction> buildReduction(const waveguide::FrontPath& fp, const structure::StructuralModes& modes,
+                                               const SpeakerPreset& sp, const driver::DerivedTS& ts,
+                                               const FrequencyGrid& grid, bool keepA, const ModalReduction* prev,
+                                               int threads) {
+    auto R = std::make_shared<ModalReduction>();
+    const std::size_t K = grid.numBins();
+    R->nfft = static_cast<int>(2 * (K - 1));
+    R->M = fp.numStructuralModes();
+    R->Nap = fp.numApertureModes();
+    R->keepA = keepA;
+    R->alpha.assign(K, {}); R->alphaP.assign(K, {}); R->b.assign(K, {}); R->c.assign(K, {});
+    R->tPhi.assign(K * R->Nap, {}); R->tQ.assign(K * R->Nap, {});
+    if (keepA) { R->aPhi.assign(K * R->M, {}); R->aQ.assign(K * R->M, {}); }
+    R->ok.assign(K, 0);
+    std::size_t step = 1;
+    // Reuse is exact only when the front path's value at a frequency does not depend on the grid it was bound to
+    // (absolute waveguide anchors, MODEL §4.2). Until FrontPath guarantees that, it stays off so the output does
+    // not depend on cache history (MODEL §11.5).
+    if (kReuseEvenBins && prev && prev->nfft * 2 == R->nfft && prev->M == R->M && prev->Nap == R->Nap && (prev->keepA || !keepA)) {
+        const int M = R->M, Nap = R->Nap;
+        for (std::size_t j = 0; 2 * j < K; ++j) {
+            const std::size_t k = 2 * j;
+            R->alpha[k] = prev->alpha[j]; R->alphaP[k] = prev->alphaP[j]; R->b[k] = prev->b[j]; R->c[k] = prev->c[j];
+            R->ok[k] = prev->ok[j];
+            for (int m = 0; m < Nap; ++m) { R->tPhi[k * Nap + m] = prev->tPhi[j * Nap + m]; R->tQ[k * Nap + m] = prev->tQ[j * Nap + m]; }
+            if (keepA)
+                for (int n = 0; n < M; ++n) { R->aPhi[k * M + n] = prev->aPhi[j * M + n]; R->aQ[k * M + n] = prev->aQ[j * M + n]; }
+        }
+        step = 2;  // odd bins only
+    }
+    const std::size_t offset = step == 2 ? 1 : 0;
+    // Interleaved partition (bin k → worker (k/step) mod T) balances the cost, which grows with frequency.
+    const int T = std::max(1, threads);
+    if (T == 1) {
+        reduceBins(fp, modes, sp, ts, grid, *R, 0, K, step, offset);
+    } else {
+        std::vector<std::thread> pool;
+        for (int t = 0; t < T; ++t)
+            pool.emplace_back([&, t] {
+                reduceBins(fp, modes, sp, ts, grid, *R, 0, K, step * static_cast<std::size_t>(T),
+                           offset + step * static_cast<std::size_t>(t));
+            });
+        for (auto& th : pool) th.join();
+    }
+    return R;
+}
+
 template <typename T>
 struct CacheSlot {
     uint64_t key = 0;
@@ -92,6 +208,9 @@ struct IrEngine::Impl {
     CacheSlot<structure::StructuralModes> modes;
     CacheSlot<std::vector<std::shared_ptr<waveguide::FrontPath>>> fronts;
     CacheSlot<cavity::CavityModel> cav;
+    CacheSlot<std::vector<cplx>> rearZ;  // Z^rear on the grid, [k·Nd² + i·Nd + j] (L2 × grid)
+    CacheSlot<std::vector<std::shared_ptr<ModalReduction>>> red;  // per driver (shared between equal front paths)
+    uint64_t redBaseKey = 0;
     CacheSlot<std::vector<DriverRadiation>> rad;
     CacheSlot<RearRadiation> rear;
     std::vector<cplx> lastH, lastZin;
@@ -116,6 +235,17 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
     result.configHash = hashConfig(configIn, spec);
 
     CabinetConfig cfg = configIn;
+    // Stage timing for the diagnostics (MODEL §12 budget table); not part of any numeric path.
+    auto tMark = std::chrono::steady_clock::now();
+    auto stage = [&](const char* name) {
+        const auto now = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - tMark).count();
+        tMark = now;
+        auto& v = result.diag.stageMs;
+        for (auto& st : v)
+            if (st.stage == name) { st.ms += ms; return; }
+        v.push_back({name, ms});
+    };
     applyLayout(cfg);
     {
         auto errs = validate(cfg);
@@ -155,13 +285,15 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         }
     }
     const structure::StructuralModes& modes = *impl_->modes.value;
+    stage("setup + structure (L0)");
     for (auto& w : modes.warnings) result.diag.warnings.push_back(w);
     const int M = static_cast<int>(modes.omega.size());
     for (int n = 1; n < M; ++n) result.diag.coneModesHz.push_back(modes.omega[n] / kTwoPi);
 
     // ---------------- L2: cavity ----------------
+    const uint64_t cavKey = hCab ^ (hMount * 7) ^ (hSpeaker * 13) ^ (hEnv * 17) ^ (hModel * 19);
     {
-        const uint64_t key = hCab ^ (hMount * 7) ^ (hSpeaker * 13) ^ (hEnv * 17) ^ (hModel * 19);
+        const uint64_t key = cavKey;
         if (!impl_->cav.value || impl_->cav.key != key) {
             cavity::CavityOptions co;
             co.switchHz = cfg.model.cavitySwitchHz;
@@ -174,6 +306,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         }
     }
     const cavity::CavityModel& cav = *impl_->cav.value;
+    stage("cavity (L2)");
     result.diag.compliance = cav.compliance();
     result.diag.netVolume = cav.geometry().Vnet;
     for (auto& m : cav.lowestModes(11))
@@ -196,9 +329,9 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         const std::size_t K = grid.numBins();
 
         // ---------------- L1: front paths ----------------
+        const uint64_t l1Base = hashDoubles({fs}, hMount ^ (hSpeaker * 3) ^ (hEnv * 5) ^ (hModel * 11) ^ (hCab * 23));
         {
-            const uint64_t key = hashDoubles({fs, static_cast<double>(nfft)},
-                                             hMount ^ (hSpeaker * 3) ^ (hEnv * 5) ^ (hModel * 11) ^ (hCab * 23));
+            const uint64_t key = hashDoubles({static_cast<double>(nfft)}, l1Base);
             if (!impl_->fronts.value || impl_->fronts.key != key) {
                 auto v = std::make_shared<std::vector<std::shared_ptr<waveguide::FrontPath>>>();
                 waveguide::WaveguideOptions wo;
@@ -217,6 +350,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             }
         }
         const auto& fronts = *impl_->fronts.value;
+        stage("waveguide (L1)");
 
         // ---------------- L3: radiation to the mic ----------------
         const radiation::BoxShape box{cfg.cabinet.width, cfg.cabinet.height, cfg.cabinet.depth};
@@ -333,6 +467,32 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             }
         }
         const auto& rad = *impl_->rad.value;
+        stage("radiation (L3)");
+
+        // ---------------- structural modal reduction (L1-level cache, see ModalReduction) ----------------
+        {
+            bool keepA = false;
+            for (const auto& dr : rad) keepA = keepA || dr.interior;
+            const uint64_t key = hashDoubles({static_cast<double>(nfft), keepA ? 1.0 : 0.0}, l1Base);
+            if (!impl_->red.value || impl_->red.key != key) {
+                const bool reuse = impl_->red.value && impl_->redBaseKey == l1Base;
+                auto v = std::make_shared<std::vector<std::shared_ptr<ModalReduction>>>(Nd);
+                const unsigned hw = std::thread::hardware_concurrency();
+                const int threads = static_cast<int>(std::clamp(hw == 0 ? 1u : hw, 1u, kReductionThreads));
+                for (int i = 0; i < Nd; ++i) {
+                    for (int j = 0; j < i; ++j)
+                        if (fronts[j] == fronts[i]) (*v)[i] = (*v)[j];
+                    if ((*v)[i]) continue;
+                    const ModalReduction* prev = reuse ? (*impl_->red.value)[i].get() : nullptr;
+                    (*v)[i] = buildReduction(*fronts[i], modes, sp, ts, grid, keepA, prev, threads);
+                }
+                impl_->red.value = v;
+                impl_->red.key = key;
+                impl_->redBaseKey = l1Base;
+            }
+        }
+        const auto& reds = *impl_->red.value;
+        stage("modal reduction (L1)");
         const RearRadiation& rear = *impl_->rear.value;
 
         bulkDelay = 1e9;
@@ -343,13 +503,27 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         H.assign(K, cplx{});
         Zin.assign(K, cplx{});
         const WiringKind wiring = resolveWiring(cfg);
-        std::vector<cplx> Zf, Zmod, rhs, T, Zrear, Zac(Nd * Nd), Mmat, Zdrv(Nd * Nd), tmp;
+        std::vector<cplx> Zac(Nd * Nd), Mmat, Zdrv(Nd * Nd), tmp;
         std::vector<cplx> alphaV(Nd), alphaPV(Nd), bV(Nd), cV(Nd);
-        std::vector<std::vector<cplx>> Aphi(Nd), Aq(Nd);
         std::vector<cplx> Q(Nd), Prs(Nd), Urear(Nd), Upatch, Ze(Nd);
         std::vector<cplx> pint, gint;
-        const std::vector<double>& phiVc = modes.neckDisp;
-        const std::vector<double>& qv = modes.volumeDisp;
+
+        // Rear impedance on this grid (depends on the cavity layer and the grid only).
+        {
+            const uint64_t key = hashDoubles({fs, static_cast<double>(nfft)}, cavKey);
+            if (!impl_->rearZ.value || impl_->rearZ.key != key) {
+                auto v = std::make_shared<std::vector<cplx>>(K * Nd * Nd, cplx{});
+                std::vector<cplx> Zr;
+                for (std::size_t k = 1; k < K; ++k) {
+                    cav.rearImpedance(grid.omega(k), Zr);
+                    std::copy(Zr.begin(), Zr.end(), v->begin() + static_cast<std::ptrdiff_t>(k * Nd * Nd));
+                }
+                impl_->rearZ.value = v;
+                impl_->rearZ.key = key;
+            }
+        }
+        const std::vector<cplx>& rearZ = *impl_->rearZ.value;
+        stage("cavity on grid (L2)");
 
         // A bin whose linear systems are singular or non-finite is left at H = 0 and counted (MODEL §6;
         // no exceptions in the per-frequency loop). It only happens for degenerate inputs.
@@ -361,41 +535,15 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             const cplx ze = driver::voiceCoilImpedance(sp, w);
             const cplx zs = driver::sourceImpedance(cfg.amp, w);
 
-            // Per-driver modal reduction.
+            // Per-driver modal reduction (cached, see ModalReduction).
             bool binOk = true;
-            for (int i = 0; i < Nd && binOk; ++i) {
-                fronts[i]->frontLoad(k, Zf);
-                Zmod.assign(static_cast<std::size_t>(M) * M, cplx{});
-                for (int a = 0; a < M; ++a)
-                    for (int b = 0; b < M; ++b) Zmod[a * M + b] = Zf[a * M + b];
-                Zmod[0] += driver::rigidModeImpedance(sp, ts, w);
-                for (int n = 1; n < M; ++n)
-                    Zmod[n * M + n] += modes.modalMass[n] *
-                                       (kJ * w + modes.omega[n] * modes.omega[n] * cplx{1.0, modes.lossFactor[n]} / (kJ * w));
-                rhs.assign(static_cast<std::size_t>(M) * 2, cplx{});
-                for (int n = 0; n < M; ++n) {
-                    rhs[n * 2 + 0] = phiVc[n];
-                    rhs[n * 2 + 1] = qv[n];
-                }
-                if (!linalg::solve(Zmod, M, rhs, 2)) {
-                    binOk = false;
-                    break;
-                }
-                Aphi[i].resize(M);
-                Aq[i].resize(M);
-                cplx al{}, alp{}, bb{}, cc{};
-                for (int n = 0; n < M; ++n) {
-                    Aphi[i][n] = rhs[n * 2 + 0];
-                    Aq[i][n] = rhs[n * 2 + 1];
-                    al += qv[n] * Aphi[i][n];
-                    alp += phiVc[n] * Aq[i][n];
-                    bb += qv[n] * Aq[i][n];
-                    cc += phiVc[n] * Aphi[i][n];
-                }
-                alphaV[i] = al;
-                alphaPV[i] = alp;
-                bV[i] = bb;
-                cV[i] = cc;
+            for (int i = 0; i < Nd; ++i) {
+                const ModalReduction& R = *reds[i];
+                if (!R.ok[k]) { binOk = false; break; }
+                alphaV[i] = R.alpha[k];
+                alphaPV[i] = R.alphaP[k];
+                bV[i] = R.b[k];
+                cV[i] = R.c[k];
             }
             if (!binOk) {
                 ++badBins;
@@ -403,7 +551,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             }
 
             // Acoustic coupling matrix Z^ac = Z^fm + Z^rear (MODEL §6.1–6.2).
-            cav.rearImpedance(w, Zrear);
+            const cplx* Zrear = rearZ.data() + k * Nd * Nd;
             for (int i = 0; i < Nd; ++i)
                 for (int j = 0; j < Nd; ++j) {
                     cplx z = Zrear[i * Nd + j];
@@ -454,11 +602,13 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             // Field at the microphone.
             cplx h{};
             for (int i = 0; i < Nd; ++i) {
-                // Modal velocities a = A(Bl I φ_vc − q P_i).
-                std::vector<cplx> a(M);
-                for (int n = 0; n < M; ++n) a[n] = sp.Bl * net.currents[i] * Aphi[i][n] - Prs[i] * Aq[i][n];
+                // Modal velocities a = A(Bl I φ_vc − q P_i); aperture velocities U = T a.
+                const ModalReduction& R = *reds[i];
+                const cplx BlI = sp.Bl * net.currents[i];
                 const DriverRadiation& dr = rad[i];
                 if (dr.interior) {
+                    std::vector<cplx> a(M);
+                    for (int n = 0; n < M; ++n) a[n] = BlI * R.aPhi[k * M + n] - Prs[i] * R.aQ[k * M + n];
                     for (std::size_t qi = 0; qi < dr.localPoints.size(); ++qi) {
                         if (!fronts[i]->interiorField(k, dr.localPoints[qi].position, dr.localPoints[qi].axis, pint, gint))
                             continue;
@@ -471,12 +621,10 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     }
                     continue;
                 }
-                fronts[i]->apertureTransfer(k, T);
-                const int Nap = fronts[i]->numApertureModes();
+                const int Nap = R.Nap;
                 cplx uAp0{};
                 for (int m = 0; m < Nap; ++m) {
-                    cplx um{};
-                    for (int n = 0; n < M; ++n) um += T[m * M + n] * a[n];
+                    const cplx um = BlI * R.tPhi[k * Nap + m] - Prs[i] * R.tQ[k * Nap + m];
                     if (m == 0) uAp0 = um;
                     h += um * dr.apertureMic[m][k];
                 }
@@ -509,6 +657,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             H[k] = h * mic::capsuleResponse(cfg.mic.model, f);
         }
         H[0] = cplx{};
+        stage("coupled solve (L4)");
 
         synth::SynthOptions so;
         so.sampleRate = fs;
@@ -519,6 +668,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         so.referenceGain = constants::kOutputReferenceGain;
         singularBins = badBins;
         sres = synth::synthesize(H, nfft, so);
+        stage("synthesis");
         if (sres.aliasingOk || nfft >= nfftMax) break;
         nfft *= 2;
     }
@@ -605,6 +755,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         }
     }
 
+    stage("diagnostics");
     impl_->lastH = H;
     impl_->lastZin = Zin;
     impl_->lastNfft = nfft;
