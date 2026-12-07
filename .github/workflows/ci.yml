@@ -18,7 +18,7 @@ jobs:
         os: [ubuntu-22.04, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
       - name: Install Ninja (Linux)
@@ -33,5 +33,10 @@ jobs:
         run: cmake --preset release
       - name: Build
         run: cmake --build --preset release --parallel
+      # Wall-clock budgets (test names "(target N ms)" / "timing:") are checked on a dev machine; shared runners are
+      # too noisy for absolute ms, so they run here report-only.
       - name: Test
-        run: ctest --preset release --parallel 4
+        run: ctest --preset release --parallel 4 -E "target [0-9.]+ ms|^timing:"
+      - name: Timing tests (report only)
+        continue-on-error: true
+        run: ctest --preset release -R "target [0-9.]+ ms|^timing:" --output-on-failure
