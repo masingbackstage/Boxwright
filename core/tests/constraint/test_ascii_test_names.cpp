@@ -15,7 +15,7 @@ TEST_CASE("test names and tags are pure ASCII", "[constraint]") {
     const fs::path root = BW_SOURCE_DIR;
     const std::regex testCase(R"((TEST_CASE|SECTION|TEMPLATE_TEST_CASE)\s*\(\s*"([^"]*)\"(\s*,\s*"([^"]*)\")?)");
     std::size_t names = 0;
-    for (const fs::path dir : {root / "core" / "tests", root / "dsp" / "tests"}) {
+    for (const fs::path& dir : {root / "core" / "tests", root / "dsp" / "tests"}) {
         if (!fs::is_directory(dir)) continue;
         for (const fs::directory_entry& e : fs::recursive_directory_iterator(dir)) {
             if (!e.is_regular_file() || e.path().extension() != ".cpp") continue;
