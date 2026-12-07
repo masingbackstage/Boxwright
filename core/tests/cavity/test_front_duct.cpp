@@ -52,7 +52,8 @@ double maxRelativeDeviation(const CavityModel& a, const CavityModel& b, double& 
 
 // The front-loaded rear load is the rear-loaded cavity impedance seen through a plane-wave duct of length t_b and
 // radius a_cut (MODEL §4.3): Z_in = (Z cos kL + jZ₀ sin kL)/(cos kL + j(Z/Z₀) sin kL), Z₀ = ρc/(πa_cut²).
-// Checked at the real baffle thickness, below the diffuse blend (above it only the duct mass is kept, §5.4).
+// Checked at the real baffle thickness, below f_switch/√2 where the continuum weight is zero (§5.4); the duct
+// two-port is applied to the full cavity load at all frequencies.
 // (An earlier "agree to 1e-6 at t_b = 1 µm" bound was ill-posed: the first-order deviation is kL·|Z/Z₀ − Z₀/Z|,
 // which reaches 5e-4 at 1 µm on cavity resonances where |Z| ≈ 13 Z₀; the linearity test below covers t_b → 0.)
 TEST_CASE("rear duct: front-loaded load equals the exact duct two-port transform of the rear-loaded load",

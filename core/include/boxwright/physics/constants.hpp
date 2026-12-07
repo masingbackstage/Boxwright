@@ -33,6 +33,15 @@ inline constexpr double kCavitySwitchMaxHz = 5000.0;
 inline constexpr double kCavitySwitchModeCount = 150.0;
 // Modal truncation frequency as a multiple of f_switch; the residual (§5.2) covers modes above it.
 inline constexpr double kCavityTruncationFactor = 2.0;
+// Default impulse-response sample rate, Hz. The causal continuum integrates to Ω_max = 2π·f_sample, "twice
+// Nyquist" (MODEL §5.4); matches the IR grid default (math/grid.hpp).
+inline constexpr double kCavityDefaultSampleRateHz = 48000.0;
+// Continuum panels per octave of ω' (MODEL §5.4: ρ and r are piecewise linear on the panels). Three per octave;
+// the linear-panel error of ρ has not been measured yet (open item; the panel density is not yet justified).
+inline constexpr double kContinuumPanelsPerOctave = 3.0;
+// Lossless numerical floor of the continuum damping, δ ≥ rel·ω' (dimensionless). The closed-form panel integrals
+// need δ > 0 for branch continuity of atan and log along ω' (MODEL §5.4). Far below any physical loss.
+inline constexpr double kContinuumDampingFloorRel = 1.0e-6;
 
 // --- IR synthesis ---------------------------------------------------------------------------
 // Onset guard after bulk-delay trim, in samples at 48 kHz (scaled with sample rate). MODEL §11.3.
