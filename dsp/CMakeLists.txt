@@ -1,0 +1,15 @@
+# Zero-latency partitioned convolver + crossfading IR slots. No JUCE (ARCHITECTURE.md §4.3).
+file(GLOB _src CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+add_library(bw_dsp STATIC ${_src})
+target_include_directories(bw_dsp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(bw_dsp PUBLIC bw_pocketfft PRIVATE bw_flags)
+target_compile_features(bw_dsp PUBLIC cxx_std_20)
+
+if(BW_BUILD_TESTS)
+  file(GLOB _tests CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp)
+  if(_tests)
+    add_executable(bw_dsp_tests ${_tests})
+    target_link_libraries(bw_dsp_tests PRIVATE bw_dsp bw_flags Catch2::Catch2WithMain)
+    catch_discover_tests(bw_dsp_tests DISCOVERY_MODE PRE_TEST)
+  endif()
+endif()

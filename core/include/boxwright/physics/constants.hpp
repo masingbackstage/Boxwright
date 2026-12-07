@@ -1,0 +1,33 @@
+#pragma once
+// Every physical constant used by the model, with unit and source (working rule: one documented file).
+// Material tables live in physics/materials.hpp. Air in physics/air.hpp.
+
+namespace bw::constants {
+
+// --- Radiation / end corrections ------------------------------------------------------------
+// Flanged (infinite-baffle) circular piston end correction δ/a = 8/(3π) ≈ 0.8488 (low-ka limit of the
+// baffled-piston radiation mass). Beranek & Mellow 2012, §13.
+inline constexpr double kFlangedEndCorrection = 0.8488;
+// Flanged circular pipe end correction (Norris & Sheng 1989) δ/a = 0.8216. Used for duct exits in a baffle.
+inline constexpr double kFlangedPipeEndCorrection = 0.8216;
+// Unflanged circular pipe end correction (Levine & Schwinger 1948) δ/a = 0.6133.
+inline constexpr double kUnflangedEndCorrection = 0.6133;
+// Free-air air-load per side used to strip datasheet Mms to diaphragm mass Mmd (MODEL §2.1).
+// Approximation: unflanged end correction per side. Calibration knob for phase 5.
+inline constexpr double kFreeAirLoadEndCorrection = 0.6133;
+
+// --- Enclosure surfaces --------------------------------------------------------------------
+// Random-incidence absorption of bare varnished/painted plywood, mid frequencies: α ≈ 0.02–0.05
+// (e.g. Cox & D'Antonio, Acoustic Absorbers and Diffusers, 3rd ed., App. A, "wood panel"). Default 0.03.
+inline constexpr double kBareWoodAbsorption = 0.03;
+
+// --- IR synthesis ---------------------------------------------------------------------------
+// Onset guard after bulk-delay trim, in samples at 48 kHz (scaled with sample rate). MODEL §11.3.
+inline constexpr double kTrimGuardSamplesAt48k = 16.0;
+// Physical-level output constant K_ref (V_out per Pa-equivalent mic output per volt drive), chosen once
+// so that a generic 1x12 close-miked at 2.83 V peaks near −12 dBFS. Pure scalar (MODEL §11.6).
+inline constexpr double kOutputReferenceGain = 0.01;
+// Aliasing threshold: tail energy in second half of the long IR, re total (MODEL §11.4).
+inline constexpr double kAliasingTailThresholdDb = -80.0;
+
+} // namespace bw::constants

@@ -1,0 +1,9 @@
+build*/
+out/
+.cache/
+*.wav
+!core/tests/data/*.wav
+CMakeUserPresets.json
+.vscode/
+.idea/
+compile_commands.json

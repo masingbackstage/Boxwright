@@ -1,0 +1,23 @@
+{
+  "version": 6,
+  "configurePresets": [
+    { "name": "dev", "generator": "Ninja", "binaryDir": "${sourceDir}/build/dev",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "BW_BUILD_TESTS": "ON" } },
+    { "name": "release", "generator": "Ninja", "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "BW_BUILD_TESTS": "ON" } },
+    { "name": "plugin", "inherits": "release", "binaryDir": "${sourceDir}/build/plugin",
+      "cacheVariables": { "BW_BUILD_PLUGIN": "ON" } },
+    { "name": "rtsan", "generator": "Ninja", "binaryDir": "${sourceDir}/build/rtsan",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "CMAKE_CXX_COMPILER": "clang++",
+                          "CMAKE_C_COMPILER": "clang", "BW_RTSAN": "ON" } }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "plugin", "configurePreset": "plugin" }
+  ],
+  "testPresets": [
+    { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } }
+  ]
+}

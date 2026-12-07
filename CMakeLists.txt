@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.25)
+project(Boxwright VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(BW_BUILD_TESTS  "Build core/dsp unit tests" ON)
+option(BW_BUILD_CLI    "Build cabgen CLI" ON)
+option(BW_BUILD_PLUGIN "Build JUCE plugin" OFF)
+option(BW_STATIC_MSVC_RUNTIME "Use /MT on MSVC" ON)
+
+if(MSVC AND BW_STATIC_MSVC_RUNTIME)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+include(cmake/CompilerFlags.cmake)
+include(cmake/Dependencies.cmake)
+if(BW_BUILD_TESTS)
+  enable_testing()
+endif()
+
+add_subdirectory(core)
+add_subdirectory(dsp)
+if(BW_BUILD_CLI)
+  add_subdirectory(cli)
+endif()
+if(BW_BUILD_PLUGIN)
+  add_subdirectory(plugin)
+endif()
