@@ -10,6 +10,8 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "boxwright/cavity/cavity.hpp"
 #include "boxwright/config/json.hpp"
@@ -187,6 +189,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
     double bulkDelay = 0;
     std::vector<cplx> Zin;  // amp load per bin (diagnostics)
 
+    int singularBins = 0;
     for (;;) {
         FrequencyGrid grid{fs, nfft};
         const std::size_t K = grid.numBins();
@@ -260,22 +263,27 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     ap.centre = centre;
                     ap.radius = gi.apertureRadius;
                     ap.profiles = fronts[i]->apertureProfiles();
-                    dr.apertureMic.assign(Nap, std::vector<cplx>(K, cplx{}));
-                    dr.diffractionMic.assign(K, cplx{});
+                    // Diaphragm quadrature and the first-order pattern share one set of delay histograms
+                    // (MODEL §8.1–§8.2, §10): output = Σ_q w_q (α p_q + (1−α) g_q) per aperture profile.
+                    std::vector<radiation::FieldPoint> fps;
+                    std::vector<double> fw;
                     for (const auto& qp : quad) {
-                        radiation::FieldPoint fp{qp.position, pose.axis};
-                        const auto spectra = radiation::radiateAperture(ap, fp, grid, air);
-                        dr.minDelay = std::min(dr.minDelay, spectra.minDelay);
-                        for (int m = 0; m < Nap && m < static_cast<int>(spectra.pressure.size()); ++m)
-                            for (std::size_t k = 0; k < K; ++k)
-                                dr.apertureMic[m][k] += qp.weight * (alpha * spectra.pressure[m][k] +
-                                                                     (1.0 - alpha) * spectra.gradient[m][k]);
-                        if (cfg.model.enableDiffraction) {
+                        fps.push_back(radiation::FieldPoint{qp.position, pose.axis});
+                        fw.push_back(qp.weight);
+                    }
+                    const auto spectra = radiation::radiateApertureToMic(ap, fps, fw, alpha, grid, air);
+                    dr.minDelay = std::min(dr.minDelay, spectra.minDelay);
+                    dr.apertureMic.assign(Nap, std::vector<cplx>(K, cplx{}));
+                    for (int m = 0; m < Nap && m < static_cast<int>(spectra.output.size()); ++m)
+                        dr.apertureMic[m] = spectra.output[m];
+                    dr.diffractionMic.assign(K, cplx{});
+                    if (cfg.model.enableDiffraction) {
+                        for (std::size_t q = 0; q < fps.size(); ++q) {
                             std::vector<cplx> pd, gd;
-                            radiation::frontEdgeDiffraction(box, Vec3{centre.x, centre.y, 0.0}, gi.apertureRadius, fp,
-                                                            grid, air, pd, gd);
+                            radiation::frontEdgeDiffraction(box, Vec3{centre.x, centre.y, 0.0}, gi.apertureRadius,
+                                                            fps[q], grid, air, pd, gd);
                             for (std::size_t k = 0; k < K; ++k)
-                                dr.diffractionMic[k] += qp.weight * (alpha * pd[k] + (1.0 - alpha) * gd[k]);
+                                dr.diffractionMic[k] += fw[q] * (alpha * pd[k] + (1.0 - alpha) * gd[k]);
                         }
                     }
                 }
@@ -342,6 +350,9 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         const std::vector<double>& phiVc = modes.neckDisp;
         const std::vector<double>& qv = modes.volumeDisp;
 
+        // A bin whose linear systems are singular or non-finite is left at H = 0 and counted (MODEL §6;
+        // no exceptions in the per-frequency loop). It only happens for degenerate inputs.
+        int badBins = 0;
         for (std::size_t k = 1; k < K; ++k) {
             const double w = grid.omega(k);
             const double f = grid.frequency(k);
@@ -350,7 +361,8 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             const cplx zs = driver::sourceImpedance(cfg.amp, w);
 
             // Per-driver modal reduction.
-            for (int i = 0; i < Nd; ++i) {
+            bool binOk = true;
+            for (int i = 0; i < Nd && binOk; ++i) {
                 fronts[i]->frontLoad(k, Zf);
                 Zmod.assign(static_cast<std::size_t>(M) * M, cplx{});
                 for (int a = 0; a < M; ++a)
@@ -364,7 +376,10 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     rhs[n * 2 + 0] = phiVc[n];
                     rhs[n * 2 + 1] = qv[n];
                 }
-                if (!linalg::solve(Zmod, M, rhs, 2)) throw std::runtime_error("singular modal system");
+                if (!linalg::solve(Zmod, M, rhs, 2)) {
+                    binOk = false;
+                    break;
+                }
                 Aphi[i].resize(M);
                 Aq[i].resize(M);
                 cplx al{}, alp{}, bb{}, cc{};
@@ -380,6 +395,10 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 alphaPV[i] = alp;
                 bV[i] = bb;
                 cV[i] = cc;
+            }
+            if (!binOk) {
+                ++badBins;
+                continue;
             }
 
             // Acoustic coupling matrix Z^ac = Z^fm + Z^rear (MODEL §6.1–6.2).
@@ -403,7 +422,10 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             tmp.assign(static_cast<std::size_t>(Nd) * Nd, cplx{});
             for (int i = 0; i < Nd; ++i) tmp[i * Nd + i] = sp.Bl * alphaV[i];
             std::vector<cplx> Mcopy = Mmat;
-            if (!linalg::solve(Mcopy, Nd, tmp, Nd)) throw std::runtime_error("singular coupling system");
+            if (!linalg::solve(Mcopy, Nd, tmp, Nd)) {
+                ++badBins;
+                continue;
+            }
             // tmp = X (Nd×Nd): Q = X I
             for (int i = 0; i < Nd; ++i)
                 for (int j = 0; j < Nd; ++j) {
@@ -412,6 +434,10 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     Zdrv[i * Nd + j] = -sp.Bl * alphaPV[i] * s + (i == j ? ze + sp.Bl * sp.Bl * cV[i] : cplx{});
                 }
             const driver::NetworkSolution net = driver::solveNetwork(Zdrv, Nd, wiring, zs);
+            if (!net.solved) {
+                ++badBins;
+                continue;
+            }
             Zin[k] = net.inputImpedance;
             for (int i = 0; i < Nd; ++i) {
                 cplx s{};
@@ -490,6 +516,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         so.bulkDelaySeconds = bulkDelay;
         so.normalization = toNorm(cfg.output.normalization);
         so.referenceGain = constants::kOutputReferenceGain;
+        singularBins = badBins;
         sres = synth::synthesize(H, nfft, so);
         if (sres.aliasingOk || nfft >= nfftMax) break;
         nfft *= 2;
@@ -503,6 +530,8 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
     d.truncatedEnergyDb = sres.truncatedEnergyDb;
     d.appliedGain = sres.appliedGain;
     if (!sres.aliasingOk) d.warnings.push_back("time-aliasing residual above threshold at maximum FFT size");
+    if (singularBins > 0)
+        d.warnings.push_back(std::to_string(singularBins) + " frequency bins had a singular coupled system and were set to zero");
     d.frontCavityHz = impl_->fronts.value->empty() ? 0.0 : (*impl_->fronts.value)[0]->frontCavityResonanceHz();
 
     // Log-spaced curves (≈ 1/24 octave) sampled from the bins.
