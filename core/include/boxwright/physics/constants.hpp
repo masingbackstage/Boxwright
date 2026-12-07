@@ -51,5 +51,11 @@ inline constexpr double kTrimGuardSamplesAt48k = 16.0;
 inline constexpr double kOutputReferenceGain = 0.01;
 // Aliasing threshold: tail energy in second half of the long IR, re total (MODEL §11.4).
 inline constexpr double kAliasingTailThresholdDb = -80.0;
+// Fixed sampling-chain anti-alias response (MODEL §11.2): unity up to f_a = max(kAntiAliasMinPassbandHz,
+// kAntiAliasPassbandFraction·f_N), raised-cosine to zero at Nyquist f_N, zero phase. Models the linear-phase
+// decimation filter every measured IR passes through: delta-sigma ADC filters pass to ≈ 0.4535·fs ≈ 0.907·f_N
+// (typical datasheet value). Identical for every configuration; above the audio band at all supported rates.
+inline constexpr double kAntiAliasPassbandFraction = 0.9;   // of Nyquist
+inline constexpr double kAntiAliasMinPassbandHz = 20000.0;  // Hz
 
 } // namespace bw::constants

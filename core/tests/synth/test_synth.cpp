@@ -101,6 +101,7 @@ SynthOptions baseOptions(double fs, int irLength = 2048) {
     opt.trimBulkDelay = false;
     opt.normalization = NormMode::None;
     opt.referenceGain = 1.0;
+    opt.antiAlias = false;  // the analytic references below are brick-wall band-limited
     return opt;
 }
 
@@ -486,4 +487,39 @@ TEST_CASE("synthesize rejects inconsistent inputs", "[synth]") {
     opt = baseOptions(0.0);
     CHECK_THROWS_AS(synthesize(std::vector<cplx>(static_cast<std::size_t>(nfft / 2 + 1)), nfft, opt),
                     std::invalid_argument);
+}
+
+TEST_CASE("anti-alias response: unity to max(20 kHz, 0.9 f_N), raised cosine to zero at Nyquist (MODEL 11.2)",
+          "[synth][antialias]") {
+    REQUIRE(constants::kAntiAliasPassbandFraction == 0.9);
+    REQUIRE(constants::kAntiAliasMinPassbandHz == 20000.0);
+    for (double fs : {44100.0, 48000.0, 88200.0, 96000.0}) {
+        INFO("sample rate " << fs);
+        const double fN = fs / 2.0;
+        const double fa = std::max(constants::kAntiAliasMinPassbandHz, constants::kAntiAliasPassbandFraction * fN);
+        CHECK(antiAliasResponse(20000.0, fs) == 1.0);  // the audio band is untouched at every rate
+        CHECK(antiAliasResponse(fa, fs) == 1.0);
+        CHECK(antiAliasResponse(fN, fs) == 0.0);
+        CHECK_THAT(antiAliasResponse(0.5 * (fa + fN), fs), WithinAbs(0.5, 1e-12));
+        double prev = 1.0;
+        for (int i = 0; i <= 100; ++i) {
+            const double a = antiAliasResponse(fa + (fN - fa) * i / 100.0, fs);
+            CHECK(a <= prev);
+            prev = a;
+        }
+    }
+}
+
+TEST_CASE("anti-alias: synthesize applies exactly H(f) A(f) and nothing else", "[synth][antialias]") {
+    const double fs = 48000.0;
+    const Resonator r;
+    const int nfft = initialFftSize(2048);
+    const auto H = sampleSpectrum(r, nfft, fs);
+    SynthOptions on = baseOptions(fs);
+    on.antiAlias = true;
+    std::vector<cplx> HA(H);
+    for (std::size_t k = 0; k < HA.size(); ++k) HA[k] *= antiAliasResponse(static_cast<double>(k) * fs / nfft, fs);
+    const SynthResult a = synthesize(H, nfft, on);
+    const SynthResult b = synthesize(HA, nfft, baseOptions(fs));
+    REQUIRE(std::memcmp(a.ir.data(), b.ir.data(), a.ir.size() * sizeof(float)) == 0);
 }

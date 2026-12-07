@@ -2,9 +2,6 @@
 // 6 (IR sanity at four rates, determinism), 7a (geometry reaches the model), 7c (only scalar gain / pure delay /
 // fixed fade act on the finished IR). Printed numbers are the measured values for the phase report.
 //
-// Test 6 stays hidden ([.]) until the frequency-independent duct-mode count (MODEL §4.2) is integrated: with the
-// causal cavity continuum in place it measures pre-onset −55.6…−58.1 dB (target −60) and tail residual −58.6 dB
-// (target −80) at nfft 65536, and a generate takes 8–23 s per rate. Run explicitly with "[test6]".
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -106,7 +103,7 @@ TEST_CASE("test 5b: in the box the |Z| peak lies at f_c within 2 %", "[validatio
 }
 
 TEST_CASE("test 6: IR sanity at 44.1/48/88.2/96 kHz (pre-onset energy, tail residual, bit-identical runs)",
-          "[.][validation][test6][engine]") {
+          "[validation][test6][engine]") {
     CabinetConfig c = presets::defaultConfig();
     c.output.trimBulkDelay = false;  // the pre-onset criterion needs the full propagation delay (MODEL §16)
     c.mic.reference = MicReference::BafflePlane;

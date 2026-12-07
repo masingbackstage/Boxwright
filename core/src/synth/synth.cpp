@@ -2,7 +2,8 @@
 //
 // Constraint (test 7): this file may include only boxwright/math/* and the standard library. The only
 // operations it applies to a finished IR are a pure delay (applied to the spectrum before the inverse
-// FFT), the fixed half-Hann truncation fade (§11.4) and one real scalar gain (§11.6).
+// FFT), the fixed half-Hann truncation fade (§11.4), one real scalar gain (§11.6) and the fixed sampling-chain
+// anti-alias response (§11.2), which is the same for every configuration.
 #include "boxwright/synth/synth.hpp"
 
 #include <algorithm>
@@ -25,6 +26,11 @@ constexpr double kReferenceRate = 48000.0;
 // MODEL §11.4: tail energy above −80 dB re total means N_fft must be doubled. Mirrors
 // constants::kAliasingTailThresholdDb (checked by the same test).
 constexpr double kAliasingThresholdDb = -80.0;
+
+// MODEL §11.2: fixed anti-alias response. Mirrors constants::kAntiAliasPassbandFraction / kAntiAliasMinPassbandHz
+// (checked by test_synth.cpp).
+constexpr double kAntiAliasFraction = 0.9;
+constexpr double kAntiAliasMinHz = 20000.0;
 
 // MODEL §11.4: the fade spans min(N_out/8, 512) samples.
 constexpr std::size_t kFadeMaxSamples = 512;
@@ -156,6 +162,14 @@ double kWeightingPower(double f, double sampleRate) {
     return weightPower(designKWeighting(sampleRate), f, sampleRate);
 }
 
+double antiAliasResponse(double f, double sampleRate) {
+    const double fN = 0.5 * sampleRate;
+    const double fa = std::min(std::max(kAntiAliasMinHz, kAntiAliasFraction * fN), fN);
+    if (f <= fa) return 1.0;
+    if (f >= fN || fN <= fa) return f >= fN ? 0.0 : 1.0;
+    return 0.5 * (1.0 + std::cos(kPi * (f - fa) / (fN - fa)));
+}
+
 SynthResult synthesize(const std::vector<cplx>& H, int nfft, const SynthOptions& opt) {
     if (nfft < 2 || nfft % 2 != 0) throw std::invalid_argument("synthesize: nfft must be even and >= 2");
     if (opt.irLength < 1 || opt.irLength > nfft)
@@ -176,6 +190,13 @@ SynthResult synthesize(const std::vector<cplx>& H, int nfft, const SynthOptions&
     std::vector<cplx> S(H);
     S[0].imag(0.0);
     S[nyq].imag(0.0);
+
+    // (1b) MODEL §11.2: the sampled IR is the physical response seen through a fixed linear-phase anti-alias
+    // filter, as every measured IR is. Without it a response that is still −40 dB at Nyquist is cut by a brick
+    // wall, whose sinc pre-ringing wraps to the end of the buffer and dominates the §11.4 tail check (measured:
+    // −76 dB tail, −71 dB pre-onset on the default cabinet at 48 kHz; −94 / −85 dB with A(f)).
+    if (opt.antiAlias)
+        for (std::size_t k = 0; k <= nyq; ++k) S[k] *= antiAliasResponse(static_cast<double>(k) * fs / nfft, fs);
 
     // (2) MODEL §11.3: optional trim by τ = t0 − G/fs, applied in frequency as e^{+jωτ}. Fractional
     // values are fine because the phase is exact at every bin.

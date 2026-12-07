@@ -1,7 +1,8 @@
 #pragma once
 // IR synthesis from a finished spectrum (MODEL.md §11). This target sees ONLY spectra, delays and
 // scalar options — never geometry (constraint test 7). Operations allowed on a finished IR:
-// pure delay (trim), the fixed truncation fade, and one real scalar gain (normalization).
+// pure delay (trim), the fixed truncation fade, one real scalar gain (normalization), and the fixed
+// sampling-chain anti-alias response (identical for every configuration, MODEL §11.2).
 #include <vector>
 #include "boxwright/math/types.hpp"
 
@@ -19,7 +20,13 @@ struct SynthOptions {
     // Onset guard G in samples at sampleRate (MODEL §11.3). Negative → 16·sampleRate/48000.
     // Added as a defaulted trailing field so existing aggregate initializers keep compiling.
     double trimGuardSamples = -1.0;
+    // Fixed sampling-chain anti-alias response A(f) (MODEL §11.2), the same for every configuration. Off only for
+    // tests that compare against a brick-wall band-limited reference.
+    bool antiAlias = true;
 };
+
+// A(f) of MODEL §11.2: 1 for f ≤ f_a = max(20 kHz, 0.9·f_N), ½(1 + cos(π(f − f_a)/(f_N − f_a))) up to f_N.
+double antiAliasResponse(double f, double sampleRate);
 
 struct SynthResult {
     std::vector<float> ir;          // length irLength
