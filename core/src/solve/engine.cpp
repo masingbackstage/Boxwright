@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -194,6 +195,28 @@ std::shared_ptr<ModalReduction> buildReduction(const waveguide::FrontPath& fp, c
     return R;
 }
 
+// Per-grid cache: one entry per N_fft under one base key (the layer's inputs without the grid). The aliasing loop
+// visits N_fft = 4N, 8N, … on every generate (MODEL §11.4) and always starts from 4N, so a regeneration that
+// changes only a later layer finds every grid of the loop here. Entries are pure functions of (base, N_fft), so a
+// hit returns exactly what a cold engine would compute: the output does not depend on cache history (§11.5).
+template <typename T>
+struct GridCache {
+    uint64_t base = 0;
+    std::map<int, std::shared_ptr<T>> byNfft;
+    std::shared_ptr<T> find(uint64_t b, int nfft) const {
+        if (b != base) return nullptr;
+        const auto it = byNfft.find(nfft);
+        return it == byNfft.end() ? nullptr : it->second;
+    }
+    void put(uint64_t b, int nfft, std::shared_ptr<T> v) {
+        if (b != base) {
+            byNfft.clear();
+            base = b;
+        }
+        byNfft[nfft] = std::move(v);
+    }
+};
+
 template <typename T>
 struct CacheSlot {
     uint64_t key = 0;
@@ -206,12 +229,15 @@ struct IrEngine::Impl {
     CacheSlot<structure::StructuralModes> modes;
     CacheSlot<std::vector<std::shared_ptr<waveguide::FrontPath>>> fronts;
     CacheSlot<cavity::CavityModel> cav;
-    CacheSlot<std::vector<cplx>> rearZ;  // Z^rear on the grid, [k·Nd² + i·Nd + j] (L2 × grid)
-    CacheSlot<std::vector<std::shared_ptr<ModalReduction>>> red;  // per driver (shared between equal front paths)
-    uint64_t redBaseKey = 0;
+    GridCache<std::vector<cplx>> rearZ;  // Z^rear on the grid, [k·Nd² + i·Nd + j] (L2 × grid)
+    GridCache<std::vector<std::shared_ptr<ModalReduction>>> red;  // per driver (shared between equal front paths)
     int frontsBoundNfft = 0;  // grid the cached FrontPaths are currently bound to
-    CacheSlot<std::vector<DriverRadiation>> rad;
-    CacheSlot<RearRadiation> rear;
+    struct Radiation {
+        std::vector<DriverRadiation> drivers;
+        RearRadiation rear;
+        std::vector<std::string> warnings;  // re-emitted on every hit, once per generate
+    };
+    GridCache<Radiation> rad;  // L3 × grid
     std::vector<cplx> lastH, lastZin;
     int lastNfft = 0;
 };
@@ -362,13 +388,20 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         const auto& fronts = *impl_->fronts.value;
         stage("waveguide (L1)");
 
+        std::shared_ptr<Impl::Radiation> radHit;
+        std::shared_ptr<std::vector<std::shared_ptr<ModalReduction>>> redHit;
+        std::shared_ptr<std::vector<cplx>> rearHit;
+
         // ---------------- L3: radiation to the mic ----------------
         const radiation::BoxShape box{cfg.cabinet.width, cfg.cabinet.height, cfg.cabinet.depth};
         {
-            const uint64_t key = hashDoubles({fs, static_cast<double>(nfft)},
-                                             hMic ^ (hCab * 3) ^ (hMount * 5) ^ (hSpeaker * 7) ^ (hEnv * 11) ^ (hModel * 13));
-            if (!impl_->rad.value || impl_->rad.key != key) {
-                auto radv = std::make_shared<std::vector<DriverRadiation>>(Nd);
+            const uint64_t radBase = hashDoubles({fs},
+                                                 hMic ^ (hCab * 3) ^ (hMount * 5) ^ (hSpeaker * 7) ^ (hEnv * 11) ^ (hModel * 13));
+            radHit = impl_->rad.find(radBase, nfft);
+            if (!radHit) {
+                auto radAll = std::make_shared<Impl::Radiation>();
+                radAll->drivers.resize(Nd);
+                auto* radv = &radAll->drivers;
                 const int si = std::clamp(cfg.mic.speakerIndex, 0, Nd - 1);
                 const auto& g0 = fronts[si]->geometry();
                 // Reference plane (MODEL §10): local z → cabinet z is z_cab = z_local − baffleFrontZ.
@@ -404,7 +437,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                         }
                         const auto outside = fronts[i]->interiorMicOperator(lp, lw, pose.axis, alpha, dr.interiorOp);
                         if (!outside.empty())
-                            result.diag.warnings.push_back(std::to_string(outside.size()) +
+                            radAll->warnings.push_back(std::to_string(outside.size()) +
                                                            " capsule quadrature points lie outside the waveguide and were "
                                                            "left out of the interior field");
                         // Onset lower bound (MODEL §11.3): no sound reaches a capsule point before the shortest
@@ -457,7 +490,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     }
                 }
                 // Rear radiation (open / half-open), MODEL §8.5.
-                auto rr = std::make_shared<RearRadiation>();
+                RearRadiation* rr = &radAll->rear;
                 if (openBack) {
                     const auto& patches = cav.openingPatches();
                     rr->patchMic.assign(P, std::vector<cplx>(K, cplx{}));
@@ -495,21 +528,24 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                         rr->fallbackMic[i] = P > 0 ? rr->patchMic[best] : std::vector<cplx>(K, cplx{});
                     }
                 }
-                impl_->rad.value = radv;
-                impl_->rear.value = rr;
-                impl_->rad.key = key;
+                impl_->rad.put(radBase, nfft, radAll);
+                radHit = radAll;
             }
+            for (const auto& w : radHit->warnings)
+                if (std::find(result.diag.warnings.begin(), result.diag.warnings.end(), w) == result.diag.warnings.end())
+                    result.diag.warnings.push_back(w);
         }
-        const auto& rad = *impl_->rad.value;
+        const auto& rad = radHit->drivers;
         stage("radiation (L3)");
 
         // ---------------- structural modal reduction (L1-level cache, see ModalReduction) ----------------
         {
             bool keepA = false;
             for (const auto& dr : rad) keepA = keepA || dr.interior;
-            const uint64_t key = hashDoubles({static_cast<double>(nfft), keepA ? 1.0 : 0.0}, l1Base);
-            if (!impl_->red.value || impl_->red.key != key) {
-                const bool reuse = impl_->red.value && impl_->redBaseKey == l1Base;
+            const uint64_t redBase = hashDoubles({keepA ? 1.0 : 0.0}, l1Base);
+            redHit = impl_->red.find(redBase, nfft);
+            if (!redHit) {
+                const auto half = impl_->red.find(redBase, nfft / 2);
                 auto v = std::make_shared<std::vector<std::shared_ptr<ModalReduction>>>(Nd);
                 const unsigned hw = std::thread::hardware_concurrency();
                 const int threads = static_cast<int>(std::clamp(hw == 0 ? 1u : hw, 1u, kReductionThreads));
@@ -517,17 +553,16 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     for (int j = 0; j < i; ++j)
                         if (fronts[j] == fronts[i]) (*v)[i] = (*v)[j];
                     if ((*v)[i]) continue;
-                    const ModalReduction* prev = reuse ? (*impl_->red.value)[i].get() : nullptr;
+                    const ModalReduction* prev = half ? (*half)[i].get() : nullptr;
                     (*v)[i] = buildReduction(*fronts[i], modes, sp, ts, grid, keepA, prev, threads);
                 }
-                impl_->red.value = v;
-                impl_->red.key = key;
-                impl_->redBaseKey = l1Base;
+                impl_->red.put(redBase, nfft, v);
+                redHit = v;
             }
         }
-        const auto& reds = *impl_->red.value;
+        const auto& reds = *redHit;
         stage("modal reduction (L1)");
-        const RearRadiation& rear = *impl_->rear.value;
+        const RearRadiation& rear = radHit->rear;
 
         bulkDelay = 1e9;
         for (const auto& dr : rad) bulkDelay = std::min(bulkDelay, dr.minDelay);
@@ -543,19 +578,47 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
 
         // Rear impedance on this grid (depends on the cavity layer and the grid only).
         {
-            const uint64_t key = hashDoubles({fs, static_cast<double>(nfft)}, cavKey);
-            if (!impl_->rearZ.value || impl_->rearZ.key != key) {
+            const uint64_t base = hashDoubles({fs}, cavKey);
+            rearHit = impl_->rearZ.find(base, nfft);
+            if (!rearHit) {
                 auto v = std::make_shared<std::vector<cplx>>(K * Nd * Nd, cplx{});
-                std::vector<cplx> Zr;
-                for (std::size_t k = 1; k < K; ++k) {
-                    cav.rearImpedance(grid.omega(k), Zr);
-                    std::copy(Zr.begin(), Zr.end(), v->begin() + static_cast<std::ptrdiff_t>(k * Nd * Nd));
+                const std::size_t D = static_cast<std::size_t>(Nd) * static_cast<std::size_t>(Nd);
+                // Even bins of a doubled grid are the bins of the half grid at bit-identical frequencies; the cavity
+                // model is evaluated at absolute frequencies, so the copy is exact (same rule as the modal reduction).
+                std::size_t step = 1;
+                const auto prev = impl_->rearZ.find(base, nfft / 2);
+                if (kReuseEvenBins && prev) {
+                    for (std::size_t j = 1; 2 * j < K; ++j)
+                        std::copy(prev->begin() + static_cast<std::ptrdiff_t>(j * D),
+                                  prev->begin() + static_cast<std::ptrdiff_t>((j + 1) * D),
+                                  v->begin() + static_cast<std::ptrdiff_t>(2 * j * D));
+                    step = 2;
                 }
-                impl_->rearZ.value = v;
-                impl_->rearZ.key = key;
+                const std::size_t first = 1;  // bin 0 stays zero; with step 2 the odd bins 1, 3, 5 … remain
+                // Interleaved partition over a small fixed pool (ARCHITECTURE §4.2). CavityModel::rearImpedance is
+                // const with no shared mutable state; every bin writes its own slot, so the result is identical for
+                // any thread count.
+                const unsigned hw = std::thread::hardware_concurrency();
+                const std::size_t T = std::clamp(hw == 0 ? 1u : hw, 1u, kReductionThreads);
+                auto work = [&](std::size_t t) {
+                    std::vector<cplx> Zr;
+                    for (std::size_t k = first + step * t; k < K; k += step * T) {
+                        cav.rearImpedance(grid.omega(k), Zr);
+                        std::copy(Zr.begin(), Zr.end(), v->begin() + static_cast<std::ptrdiff_t>(k * D));
+                    }
+                };
+                if (T == 1) {
+                    work(0);
+                } else {
+                    std::vector<std::thread> pool;
+                    for (std::size_t t = 0; t < T; ++t) pool.emplace_back(work, t);
+                    for (auto& th : pool) th.join();
+                }
+                impl_->rearZ.put(base, nfft, v);
+                rearHit = v;
             }
         }
-        const std::vector<cplx>& rearZ = *impl_->rearZ.value;
+        const std::vector<cplx>& rearZ = *rearHit;
         stage("cavity on grid (L2)");
 
         // A bin whose linear systems are singular or non-finite is left at H = 0 and counted (MODEL §6;
