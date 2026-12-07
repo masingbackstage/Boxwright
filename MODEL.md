@@ -183,7 +183,7 @@ Physical content: the duct adds a mass $\approx\rho_0 t_b/(\pi a_{cut}^2)$ in se
 
 Validity: exact for an axisymmetric geometry up to the stair-case and modal truncation error, both controlled by $N_s, N_b$. Not modelled: the basket spokes in front of a front-loaded cone (they are behind the cone) and the basket in the rear-loaded flange gap; non-axisymmetric cutouts (e.g. a cutout that overlaps a baffle edge).
 
-Cost control: the waveguide depends only on speaker geometry/modes, mounting, $t_b$, cutout and edge profile, and the frequency grid. It is cached (§12) and its outputs are smooth in frequency (the recess is < 0.5 ms long and strongly radiation-damped), so it is evaluated on every $D$-th grid bin ($D$ = 4 by default) and interpolated with a complex cubic after removing the section transit delay. A unit test bounds the interpolation error against the full-resolution solve (< 0.1 dB, < 1° below 16 kHz).
+Cost control: the waveguide depends only on speaker geometry/modes, mounting, $t_b$, cutout and edge profile, and the frequency grid. It is cached (§12) and its outputs are smooth in frequency (the recess is < 0.5 ms long and strongly radiation-damped), so it is evaluated on **anchor frequencies with a fixed absolute spacing** $\Delta f_a$ (independent of $N_{fft}$: one solve serves every grid of the aliasing loop, §11.4; default chosen by the convergence test below, of the order of 20 Hz) and interpolated to the grid bins with a complex cubic after removing the section transit delay. Unit tests bound the interpolation error against the full-resolution solve (< 0.1 dB, < 1° below 16 kHz) **and** its time-domain image: interpolating at spacing $\Delta f_a$ creates replicas of the residual at $t = \pm1/\Delta f_a$, whose energy must be < −80 dB re the transfer's own energy (measured on $Z^f_{00}$ and $T_{00}$ with $N_{fft}$ large enough that the replica is resolved).
 
 ### 4.3 Rear duct for front-loaded mounting
 
@@ -230,13 +230,28 @@ The surface integral is analytic per wall for the cosine modes (each wall contri
 
 **Fill** (fraction $\phi_f$ of the volume filled with fibrous material): the effective compressibility of the filled part moves from adiabatic toward isothermal with a relaxation frequency set by fibre properties; implemented with the Leach (1989) / Bradbury (1976)-type complex compressibility, giving a complex $V_{eff} = V_{net}\left[1+\phi_f(\gamma-1)\,F(\omega)\right]$ where $F\to1$ at low and $\to0$ at high frequency. Default: no fill (guitar cabs rarely are stuffed); lining on walls is the usual case.
 
-### 5.4 Above $f_{switch}$: statistical rear load
+### 5.4 Above $f_{switch}$: dense-mode continuum (causal statistical rear load)
 
-Modal density grows as $f^2$; above $f_{switch}$ (default: the frequency below which the box has ≈ 150 modes, $f_{switch} = \left(150\cdot 3c^3/(4\pi V_{box})\right)^{1/3}$, clamped to 0.8–5 kHz — ≈ 3 kHz for a 1×12, ≈ 2 kHz for a 4×12; configurable), the rear load per driver is replaced by the diffuse-field approximation:
+Modal density grows as $f^2$; above $f_{switch}$ (default: the frequency below which the box has ≈ 150 modes, $f_{switch} = \left(150\cdot 3c^3/(4\pi V_{box})\right)^{1/3}$, clamped to 0.8–5 kHz — ≈ 3 kHz for a 1×12, ≈ 2 kHz for a 4×12; configurable) individual modes are no longer summed. Their place is taken by the **continuum limit** of the same modal sum. The statistical (diffuse-field) estimate of the rear load per driver is
 
-$$Z^{rear}_{ii} \approx Z^{pist}_{half}(ka) + R_{rev},\qquad R_{rev} = \frac{4\rho_0c\,(1-\bar\alpha)}{\bar\alpha\,S_{tot}}\quad[\text{Pa·s/m}^3],$$
+$$Z^{diff}_{ii} = Z^{pist}_{half}(ka) + R_{rev},\qquad R_{rev} = \frac{4\rho_0c\,(1-\bar\alpha)}{\bar\alpha\,S_{tot}}\quad[\text{Pa·s/m}^3],$$
 
-where $Z^{pist}_{half}$ is the baffled-piston radiation impedance into the half-space behind the baffle (the direct field) and $R_{rev}$ the mean reverberant contribution ($S_{tot}$ total internal surface, $\bar\alpha$ the area-averaged random-incidence absorption from §5.3). Cross terms $i\ne j$ → mutual radiation impedance of two baffled pistons (§6.2). Between $f_{switch}/\sqrt2$ and $f_{switch}\sqrt2$ the two impedance estimates are blended linearly in $\log f$. This is a change of *numerical method for the same quantity*, documented and unit-tested for continuity (< 1 dB step in the driver response). At these frequencies the cone is mass-controlled and the rear load is a small correction; the main effects of the box above a few kHz enter through panels (phase 4) and the open-back rear field.
+where $Z^{pist}_{half}$ is the baffled-piston radiation impedance into the half-space behind the baffle (the direct field), $R_{rev}$ the mean reverberant contribution ($S_{tot}$ total internal surface, $\bar\alpha$ the area-averaged random-incidence absorption from §5.3), and $Z^{diff}_{i\ne j}$ the mutual radiation impedance of two baffled pistons (§6.2). This estimate is used **only for its resistance**, as the spectral weight of a continuum of damped modes:
+
+$$Z^{cav}_{ij}(s) = \underbrace{\sum_{\mathbf n}\bigl(1-r(\omega_{\mathbf n})\bigr)Z_{\mathbf n,ij}(s)}_{\text{discrete modes, §5.2}} + \underbrace{\int_0^{\infty} r(\omega')\,\rho_{ij}(\omega')\,\frac{s}{s^2+2\delta(\omega')s+\omega'^2}\,d\omega'}_{\text{continuum}} + s\,M^{res}_{ij},\qquad \rho_{ij}(\omega') = \frac{2}{\pi}\,\text{Re}\,Z^{diff}_{ij}(\omega'),$$
+
+with $s=j\omega$, $Z_{\mathbf n,ij}$ the mode-$\mathbf n$ term of §5.2, and $r(\omega')$ a **crossover in mode frequency** rising from 0 at $f_{switch}/\sqrt2$ to 1 at $f_{switch}\sqrt2$, linear in $\log f$. $\delta(\omega')$ is the decay rate a mode at $\omega'$ would have (§5.3 with the wall-averaged absorption, plus air); it only sets the smoothing width of the continuum.
+
+Why this form: every term is a damped resonator (or a mass) with a frequency-independent weight, so $Z^{cav}$ is **causal and passive by construction** (Re $Z \ge 0$, Hermitian part positive semidefinite since $\rho$ is the resistance matrix of a passive radiator). For $\delta\ll\omega$ the continuum's resistance is $\tfrac{\pi}{2}\rho = \text{Re}\,Z^{diff}$, i.e. the diffuse-field result, and its reactance is whatever causality (Kramers–Kronig) requires — it is not taken from $Z^{diff}$. A crossover applied in the *evaluation* frequency ω, $(1-t(\omega))Z^{modal}+t(\omega)Z^{diff}$ with real $t$, is a zero-phase operation and produces pre-onset ringing in the IR (measured ≈ −55 dB within 1 ms before the onset for the default 1×12, violating test 6); it is not used. The previous estimate-blend is replaced, not kept as an option.
+
+- The continuum's upper limit is $\Omega_{max} = 2\pi f_s$ (twice Nyquist); above it $\rho$ is taken constant, whose contribution is the exact mass $s\,\rho_{ij}(\Omega_{max})/\Omega_{max}$ — nothing is truncated.
+- The residual mass of §5.2 subtracts the static mass carried by the continuum as well as by the retained modes: $M^{res}_{ij} = M^{LF}_{ij} - \sum_{\mathbf n}(1-r(\omega_{\mathbf n}))\,\text{(static mass of mode }\mathbf n) - \int r\rho_{ij}/\omega'^2\,d\omega'$, clamped as in §5.2, so the low-frequency limit (test 1) is unchanged.
+- Evaluation: $\rho$ is piecewise linear on segments fine enough to resolve $\text{Re}\,Z^{diff}$ (mutual terms oscillate with period $c/d_{ij}$), and each segment's integral is done in closed form ($\int (a+b\omega')\,s/(\omega'^2+\beta^2)\,d\omega'$ with $\beta^2 = s^2+2\delta s$, Re β > 0: atan/log, principal branches are continuous along the real ω' path for δ > 0).
+- Front-loaded drivers: the rear duct two-port of §4.3 is applied to this $Z^{cav}$ at all frequencies (a plane-wave line is causal and passive); above its first cut-on the plane-wave assumption is a documented approximation (§15).
+- With cavity modes disabled (`enableCavityModes = false`) the rear load is the lumped $n=0$ term plus the residual mass of the full piston (no discrete modes, no continuum).
+- Open and half-open backs (§5.5) keep the patch model below $f_{open}$; their treatment above $f_{open}$ is listed in §15 as not yet causal.
+
+Continuity and causality are unit-tested: the rear-load resistance tracks Re $Z^{diff}$ above $f_{switch}\sqrt2$ within 1 dB (1/3-octave averages), the driver velocity response has no step > 1 dB across the crossover, and the time-domain precursor of $1/(S^2Z^{cav}_{ii}+R_0)$ is < −80 dB (§16 test 6 is the end-to-end check). At these frequencies the cone is mass-controlled and the rear load is a small correction; the main effects of the box above a few kHz enter through panels (phase 4) and the open-back rear field.
 
 ### 5.5 Open back and half-open back
 
@@ -380,6 +395,8 @@ Output length $N_{out}\in[1024, 8192]$ at host rate $f_s$. Grid: $N_{fft} = 4N_{
 
 ### 11.2 Inverse transform
 
+Every sub-model must be a causal transfer function of $s=j\omega$ (built from resonators, delays, lumped elements, rational or exact functions). Switching between two estimates of the same quantity by a real, frequency-dependent weight $t(\omega)$ is a zero-phase filter and is not allowed: it shows up as pre-onset energy (test 6). Crossovers between numerical methods are done in a parameter that preserves causality (e.g. mode frequency, §5.4).
+
 $h_{long} = \text{IRFFT}_{N_{fft}}\{H\}$ (real, true phase: no minimum-phase conversion).
 
 ### 11.3 Propagation delay and optional trim
@@ -445,7 +462,7 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 |---|---|---|---|
 | T/S lumped rigid mode | below first cone mode | — | §3 FE modes |
 | Shell FE axisymmetric | all modes with ≥ 8 elem/λ_bending | non-axisymmetric (rocking, circumferential) modes not represented | limitation §15 |
-| Cavity modal sum | $f<f_{switch}$ | modal density too high | §5.4 diffuse |
+| Cavity modal sum | $f<f_{switch}$ | modal density too high | §5.4 continuum |
 | Rear duct plane wave | $f < 1.84c/(2\pi a_{cut})$ | — | §5.4 keeps added mass only |
 | Front waveguide multimodal | up to $N_b$ truncation (24 modes ≈ 20 kHz for 140 mm) | — | — |
 | Opening ports | $f<c/(4\,\text{patch})$ | — | §5.4 + direct rear |
@@ -470,6 +487,8 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 9. **Fitted breakup parameters** are effective values (magnitude-only data is non-unique).
 10. **Air-load bookkeeping** ($M_{air,free}$) is an approximation tied to how datasheet $M_{ms}$ was measured.
 11. **No room.** Off by default per spec.
+12. **Rear duct above cut-on** (front-loaded): plane-wave two-port applied at all frequencies (§5.4); higher duct modes above $1.84c/(2\pi a_{cut})$ are not represented.
+13. **Open-back high frequencies** (§5.5, §8.5): above $f_{open}$ the patch model and the statistical rear emission are still joined by a real-weight blend in ω, which is not causal (pre-onset energy in open/half-open IRs). To be replaced by a causal formulation (open item, phase 4).
 
 ---
 
@@ -487,7 +506,7 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 | 8 | Mounting | (a) As $t_b\to0$ (and $t_g\to0$) rear- and front-loaded responses converge: max deviation < 0.1 dB, 20 Hz–20 kHz at $t_b=10^{-5}$ m, monotone approach over $t_b\in\{18,9,4.5,1\}$ mm. (b) Front-cavity resonance within 5 % of the 1-D Webster reference (§4.4). |
 | 9 | Plugin | pluginval strictness ≥ 5 (Linux + Windows CI); offline bounce of a scripted automation run bit-identical across 3 runs; no allocation/lock on the audio thread (RealtimeSanitizer `[[clang::nonblocking]]` on Linux clang builds + an allocation-counting hook in the test host). |
 
-Additional internal tests: duct mode-matching convergence in $N_s, N_b$; waveguide interpolation error (§4.2); open-back continuity as opening → 0 (→ closed box); $f_{switch}$ blend continuity (§5.4); FE mesh convergence and rigid-mode frequency; Miki validity flags; reciprocity ($Z^f$ symmetric, $Z^{cav}$ symmetric).
+Additional internal tests: duct mode-matching convergence in $N_s, N_b$; waveguide interpolation error (§4.2); open-back continuity as opening → 0 (→ closed box); $f_{switch}$ crossover continuity and causality (§5.4); FE mesh convergence and rigid-mode frequency; Miki validity flags; reciprocity ($Z^f$ symmetric, $Z^{cav}$ symmetric).
 
 ---
 
