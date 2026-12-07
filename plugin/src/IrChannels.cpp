@@ -30,6 +30,9 @@ void IrChannels::prepare(std::size_t maxIrLength, std::size_t maxBlockSize, std:
 bool IrChannels::publish(const float* ir, std::size_t length, std::uint64_t hash) {
     std::lock_guard<std::mutex> lock(producerMutex_);
     if (!prepared_ || ir == nullptr || length == 0) return false;
+    // Free what the audio side retired since the last call. The offline path has no worker thread of its own, so a publish is
+    // its only chance to do this (ARCHITECTURE.md §4.2: retired slots are freed on the producer side, never on the audio thread).
+    drainRetired();
 
     IrPair pair;
     pair.hash = hash;

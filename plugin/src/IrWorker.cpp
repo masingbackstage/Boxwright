@@ -79,6 +79,9 @@ bool IrWorker::busy() const {
 void IrWorker::run() {
     for (;;) {
         std::this_thread::sleep_for(kPollInterval);
+        // The slots the audio side retired (replaced IRs) are freed here, on the worker, once per poll. Nothing else calls this
+        // when no build runs, so without it retired slots would pile up for as long as the audio side keeps swapping.
+        channels_.collectRetired();
         std::optional<PendingJob> job;
         std::optional<Retry> retry;
         {
