@@ -1,7 +1,10 @@
 #pragma once
 // Shared fixtures for the waveguide tests: configurations, frequency grids and structural modes built by hand
 // (the structure module's ShellFE solve is not needed here). Geometry follows MODEL §3.1 and §4.1.
+#include <Eigen/Dense>
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <vector>
 
 #include "boxwright/config/cabinet_config.hpp"
@@ -100,26 +103,100 @@ inline CabinetConfig cylinderConfig(double a, double L) {
     return c;
 }
 
-// Plane-wave (transmission-line) front load of the rigid piston in the cylinder of cylinderConfig(a, L): the
-// solver's Zf = S²·Z_in, with the Kirchhoff-corrected plane mode (MODEL §4.2). The aperture is terminated by the
-// Zorumski resistance of the plane mode and the flanged end correction 0.8216·a as reactance (Levine–Schwinger;
-// the same constant as MODEL §4.4). The single-piston mass 8a/(3π) = 0.8488a would be the uniform-piston value
-// without the modal coupling at the pipe end, which the converged multimodal solution includes.
-inline cplx transmissionLineFrontLoad(double a, double L, double omega, const Air& air) {
+// Plane-wave transmission line of the rigid piston at the end of the straight tube of cylinderConfig(a, L): the
+// solver's Zf = S²·Z_in with the Kirchhoff-corrected plane mode (MODEL §4.2). The aperture termination is the modal
+// impedance zNorm, normalised by ρc/S exactly as the solver's aperture matrix (MODEL §4.2).
+inline cplx transmissionLineWith(double a, double L, double omega, const Air& air, cplx zNorm) {
     const double S = kPi * a * a;
     const double k = omega / air.c;
     const double deltaV = std::sqrt(2.0 * air.mu / (air.rho * omega));
     const double eps = deltaV * (1.0 + (air.gamma - 1.0) / std::sqrt(air.prandtl)) / (2.0 * a);
     const cplx k0 = k * cplx{1.0 + eps, -eps};  // k(1 + (1 − j)ε), MODEL §4.2 Kirchhoff plane-mode correction
     const cplx Zc = air.rho * omega / (k0 * S);
-    std::vector<cplx> Zn;
-    waveguide::zorumskiImpedance(k * a, 1, Zn);
-    const cplx ZL = (air.rhoC() / S) * cplx{Zn[0].real(), constants::kFlangedPipeEndCorrection * k * a};
+    const cplx ZL = (air.rhoC() / S) * zNorm;
     const cplx t = std::tan(k0 * L);
     const cplx Zin = Zc * (ZL + kJ * Zc * t) / (Zc + kJ * ZL * t);
     return S * S * Zin;
 }
 
+// One duct mode (N_b = 1 of the solver): the termination is the plane mode's own Zorumski radiation impedance R1 + jX1.
+// The one-mode solver is this same model, so the two must agree to round-off (cylinder test (a)).
+inline cplx transmissionLineFrontLoad(double a, double L, double omega, const Air& air) {
+    std::vector<cplx> Zn;
+    waveguide::zorumskiImpedance(omega * a / air.c, 1, Zn);
+    return transmissionLineWith(a, L, omega, air, Zn[0]);
+}
+
+// Termination reduced to the plane mode by the Schur complement of the N-mode Zorumski matrix Ẑ:
+//   Ẑ_red = Ẑ_00 − Ẑ_0h (Ẑ_hh)⁻¹ Ẑ_h0,   h = 1 … N−1,
+// i.e. the higher aperture modes are eliminated with zero pressure at the aperture plane (cylinder test (b)).
+inline cplx transmissionLineFrontLoadSchur(double a, double L, double omega, const Air& air, int N) {
+    std::vector<cplx> Z;
+    waveguide::zorumskiImpedance(omega * a / air.c, N, Z);
+    const std::size_t n = static_cast<std::size_t>(N);
+    cplx red = Z[0];
+    if (N > 1) {
+        Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic> Zhh(N - 1, N - 1), Zh0(N - 1, 1), Z0h(1, N - 1);
+        for (std::size_t p = 1; p < n; ++p) {
+            Zh0(static_cast<Eigen::Index>(p - 1), 0) = Z[p * n];
+            Z0h(0, static_cast<Eigen::Index>(p - 1)) = Z[p];
+            for (std::size_t q = 1; q < n; ++q) {
+                Zhh(static_cast<Eigen::Index>(p - 1), static_cast<Eigen::Index>(q - 1)) = Z[p * n + q];
+            }
+        }
+        red -= (Z0h * Zhh.partialPivLu().solve(Zh0))(0, 0);
+    }
+    return transmissionLineWith(a, L, omega, air, red);
+}
+
+// Termination reduced to the plane mode with the higher modes matched to the duct, not short-circuited. A mode that
+// decays from the aperture into the duct is a backward wave, P_h = −(jρω/γ_h S)·U_h, so with the normalised impedance
+// Ẑ_c,h = −j·ka/γ̃_h (γ̃_h = sqrt(α_h² − (ka)²), ka < α_h, h = 1 … N−1):
+//   Ẑ_red = Ẑ_00 + Ẑ_0h (Ẑ_c − Ẑ_hh)⁻¹ Ẑ_h0.
+// The duct is long (L/a = 2.5 with e^{−γ̃L/a} ≈ 1e-4), so the decaying solution is the one the aperture excites.
+// α_h are the first zeros of J1 (Abramowitz and Stegun, Table 9.5), for h ≤ 5.
+inline cplx transmissionLineFrontLoadDuctMatched(double a, double L, double omega, const Air& air, int N) {
+    static const double kJ1Zero[] = {0.0, 3.8317059702, 7.0155866698, 10.1734681351, 13.3236919363, 16.4706300509};
+    const double ka = omega * a / air.c;
+    std::vector<cplx> Z;
+    waveguide::zorumskiImpedance(ka, N, Z);
+    const std::size_t n = static_cast<std::size_t>(N);
+    cplx red = Z[0];
+    if (N > 1) {
+        const Eigen::Index m = N - 1;
+        Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic> Mat(m, m), col(m, 1), row(1, m);
+        for (std::size_t p = 1; p < n; ++p) {
+            const Eigen::Index i = static_cast<Eigen::Index>(p - 1);
+            const double gam = std::sqrt(kJ1Zero[p] * kJ1Zero[p] - ka * ka);
+            for (std::size_t q = 1; q < n; ++q) {
+                Mat(i, static_cast<Eigen::Index>(q - 1)) = -Z[p * n + q];
+            }
+            Mat(i, i) += cplx{0.0, -ka / gam};
+            col(i, 0) = Z[p * n];
+            row(0, i) = Z[p];
+        }
+        red += (row * Mat.partialPivLu().solve(col))(0, 0);
+    }
+    return transmissionLineWith(a, L, omega, air, red);
+}
+
+// Worst level (dB) and phase (deg) difference of two spectra over the bins whose frequency lies in [fLo, fHi].
+struct LevelPhase {
+    double dB = 0.0;
+    double deg = 0.0;
+};
+
+inline LevelPhase levelPhaseWorst(const FrequencyGrid& grid, const std::vector<cplx>& a, const std::vector<cplx>& ref,
+                                  double fLo, double fHi) {
+    LevelPhase w;
+    for (std::size_t k = 1; k < ref.size(); ++k) {
+        const double f = grid.frequency(k);
+        if (f < fLo || f > fHi) continue;
+        w.dB = std::max(w.dB, std::fabs(20.0 * std::log10(std::abs(a[k]) / std::abs(ref[k]))));
+        w.deg = std::max(w.deg, std::fabs(std::arg(a[k] / ref[k])) * 180.0 / kPi);
+    }
+    return w;
+}
 
 // 12-inch-class driver (MODEL §3.1 geometry), rear- or front-loaded. The rear cutout radius equals the outer
 // surround radius, so the rear aperture has no rigid annulus. `tb` is the baffle thickness, `hSur` the roll height.
