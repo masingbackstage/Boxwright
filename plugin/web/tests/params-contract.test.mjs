@@ -1,0 +1,159 @@
+// Contract tests: params.js and the UI sources against plugin/PARAMS.md, which is normative.
+//   Section 1 (the parameter table): IDs, types, numeric ranges, units and choice lists.
+//   Section 4 (the bridge): the event names and native function names, and the calls the UI and the mock make.
+// Run with: node --test tests/params-contract.test.mjs (Node 20, no browser).
+//
+// Not asserted, on purpose: section 1 says `ampOutputResistance` has a skew "so 0.1-2 is half the travel".
+// A power skew over 0-50 cannot do that (about 24% of the travel at best), so only its min and max are
+// checked. README.md lists this as an open contract issue.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { PARAMS } from "../params.js";
+
+const WEB = new URL("../", import.meta.url);
+const read = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
+const PARAMS_MD = read("../../PARAMS.md");
+
+// The slice of PARAMS.md from one heading up to another (or to the end).
+function section(from, to) {
+  const start = PARAMS_MD.indexOf(from);
+  assert.ok(start >= 0, `PARAMS.md heading not found: ${from}`);
+  const end = to ? PARAMS_MD.indexOf(to, start + from.length) : -1;
+  return PARAMS_MD.slice(start, end > 0 ? end : undefined);
+}
+
+// Markdown table rows as arrays of trimmed cells. Header and separator rows are returned too; callers filter.
+function tableRows(text) {
+  return text
+    .split("\n")
+    .filter((line) => line.startsWith("|") && !/^\|\s*-/.test(line))
+    .map((line) => line.slice(1, line.lastIndexOf("|")).split("|").map((cell) => cell.trim()));
+}
+
+// `name` in a table cell, or null.
+const backticked = (cell) => /^`([A-Za-z]+)`$/.exec(cell)?.[1] ?? null;
+
+const TYPE = { Float: "float", Choice: "choice", Bool: "bool" };
+
+// "25 – 120", "−20 – 20", "−24 – +24": two numbers around an en dash, U+2212 for minus. A comma starts a note.
+function numericRange(cell) {
+  const head = cell.split(",")[0].replace(/−/g, "-").replace(/\+/g, "").trim();
+  const match = /^(-?\d+(?:\.\d+)?)\s*–\s*(-?\d+(?:\.\d+)?)$/.exec(head);
+  return match ? [Number(match[1]), Number(match[2])] : null;
+}
+
+// "1x12, 2x12, 4x12" → names. The note "(clamped to the driver count)" is not part of any name.
+function choiceList(cell) {
+  return cell.replace(/ \(clamped to the driver count\)$/, "").split(", ");
+}
+
+// The table writes "deg" and "% of internal back height"; params.js uses the display symbols.
+function unitOf(cell) {
+  const base = cell.split(" of ")[0];
+  return base === "deg" ? "°" : base;
+}
+
+const specOf = (id) => {
+  const spec = PARAMS.find((p) => p.id === id);
+  assert.ok(spec, `params.js has no entry for ${id}`);
+  return spec;
+};
+
+const PARAM_ROWS = tableRows(section("## 1. Automatable parameters", "## 2. State"))
+  .filter((row) => backticked(row[0]) !== null)
+  .map(([id, type, range, unit]) => ({ id: backticked(id), type, range, unit }));
+
+test("section 1 and params.js list the same 34 parameters, each once", () => {
+  assert.equal(PARAM_ROWS.length, 34, "rows in PARAMS.md section 1");
+  assert.equal(PARAMS.length, 34, "entries in params.js");
+  assert.equal(new Set(PARAMS.map((p) => p.id)).size, PARAMS.length, "duplicate IDs in params.js");
+  assert.deepEqual(PARAMS.map((p) => p.id).sort(), PARAM_ROWS.map((r) => r.id).sort());
+});
+
+test("every parameter has the type section 1 gives it", () => {
+  for (const row of PARAM_ROWS) {
+    assert.equal(specOf(row.id).type, TYPE[row.type], `${row.id}: type`);
+  }
+});
+
+test("float ranges match section 1 (min and max)", () => {
+  for (const row of PARAM_ROWS.filter((r) => r.type === "Float")) {
+    const range = numericRange(row.range);
+    assert.ok(range, `${row.id}: "${row.range}" is not a numeric range`);
+    assert.deepEqual([specOf(row.id).min, specOf(row.id).max], range, `${row.id}: min and max`);
+  }
+});
+
+test("float units match section 1", () => {
+  for (const row of PARAM_ROWS.filter((r) => r.type === "Float")) {
+    assert.equal(specOf(row.id).unit, unitOf(row.unit), `${row.id}: unit`);
+  }
+});
+
+test("choice lists match section 1; host-supplied lists are checked by shape", () => {
+  for (const row of PARAM_ROWS.filter((r) => r.type === "Choice")) {
+    const spec = specOf(row.id);
+    if (row.range.startsWith("built-in")) {
+      // The host supplies these names (presets::builtinSpeakers / builtinMics). params.js mirrors them as mockChoices.
+      assert.ok(Array.isArray(spec.mockChoices) && spec.mockChoices.length >= 2, `${row.id}: mockChoices`);
+      if (row.range.endsWith('then "Custom"')) {
+        assert.equal(spec.mockChoices[spec.mockChoices.length - 1], "Custom", `${row.id}: last choice`);
+      }
+      continue;
+    }
+    assert.deepEqual(spec.choices, choiceList(row.range), `${row.id}: choices`);
+  }
+});
+
+test("bool parameters have no range in section 1", () => {
+  for (const row of PARAM_ROWS.filter((r) => r.type === "Bool")) {
+    assert.equal(specOf(row.id).type, "bool", `${row.id}: type`);
+    assert.equal(row.range, "", `${row.id}: section 1 gives a range for a bool`);
+  }
+});
+
+test("section 4 event and native names are the ones the UI uses and the mock implements", () => {
+  const bridge = section("## 4. UI bridge");
+  const [eventsPart, nativesPart] = bridge.split("Native functions JS");
+  assert.ok(nativesPart, "section 4 native function table not found");
+  const events = [...new Set(tableRows(eventsPart).map((r) => backticked(r[0])).filter(Boolean))].sort();
+  const natives = [...new Set(tableRows(nativesPart).map((r) => backticked(r[0])).filter(Boolean))].sort();
+  assert.deepEqual(events, ["diagnostics", "geometry", "ir", "status"]);
+  assert.deepEqual(natives, ["exportIr", "requestState", "setMicPosition", "useTypicalSize"]);
+
+  // The UI sources: every .js file in plugin/web (vendor/ is a directory and is skipped).
+  const ui = readdirSync(WEB)
+    .filter((file) => file.endsWith(".js"))
+    .map((file) => readFileSync(new URL(file, WEB), "utf8"))
+    .join("\n");
+  const unique = (xs) => [...new Set(xs)].sort();
+  const called = unique([...ui.matchAll(/nativeFunction\("(\w+)"\)/g)].map((m) => m[1]));
+  const subscribed = unique([...ui.matchAll(/onEvent\("(\w+)"/g)].map((m) => m[1]));
+  assert.deepEqual(called, natives, "native functions the UI calls");
+  assert.deepEqual(subscribed, events, "events the UI subscribes to");
+
+  const mock = read("../mock.js");
+  for (const name of natives) {
+    assert.match(mock, new RegExp(`\\b${name}\\s*\\(`), `mock.js implements ${name}`);
+  }
+  for (const name of events) {
+    assert.match(mock, new RegExp(`(emit|dispatch)\\("${name}"`), `mock.js sends ${name}`);
+  }
+});
+
+test("the bridge uses the JUCE state helpers named in section 4", () => {
+  const bridge = read("../bridge.js");
+  for (const helper of ["getSliderState", "getComboBoxState", "getToggleState"]) {
+    assert.match(bridge, new RegExp(helper), `bridge.js uses ${helper}`);
+  }
+});
+
+test("setMicPosition sends the three cm fields section 4 names", () => {
+  const mock = read("../mock.js");
+  const setMic = mock.slice(mock.indexOf("setMicPosition(args)"));
+  for (const field of ["offsetX", "offsetY", "distance"]) {
+    assert.match(setMic.slice(0, 400), new RegExp(field), `mock.js reads ${field}`);
+  }
+});

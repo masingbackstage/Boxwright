@@ -30,7 +30,7 @@ Float = `AudioParameterFloat` (range, step 0 unless given). Choice = `AudioParam
 | `edgeSize` | Float | 0 – 15 | mm | `mounting.edgeSize` |
 | `speaker` | Choice | built-in speakers in `presets::builtinSpeakers()` order, then "Custom" | – | `speaker` (whole preset; "Custom" = the preset stored in the state tree, §2) |
 | `wiring` | Choice | Auto, Parallel, Series, Series-parallel | – | `wiring.kind` |
-| `ampOutputResistance` | Float | 0 – 50, skew so 0.1–2 is half the travel | Ω | `amp.outputResistance` |
+| `ampOutputResistance` | Float | 0 – 50, `NormalisableRange::setSkewForCentre(2.0)` (2 Ω at mid travel) | Ω | `amp.outputResistance` |
 | `mic` | Choice | built-in mics in `presets::builtinMics()` order | – | `mic.model` |
 | `micSpeaker` | Choice | 1, 2, 3, 4 (clamped to the driver count) | – | `mic.speakerIndex` |
 | `micOffsetX` | Float | −20 – 20 | cm | `mic.offsetX` |
@@ -64,9 +64,9 @@ Events C++ → JS (`emitEventIfBrowserIsVisible`, JSON payloads, at most 30 per 
 
 | Event | Payload |
 |---|---|
-| `diagnostics` | `{ generation, generateMs, fc, Qtc, frontCavityHz, openingResonanceHz, netVolumeL, complianceM3PerPa, bulkDelayMs, nfft, tailResidualDb, truncatedEnergyDb, appliedGainDb, cavityModes:[{nx,ny,nz,f}], coneModesHz:[...], response:[{f,db,ph}], impedance:[{f,ohm,ph}], warnings:[...] }` |
+| `diagnostics` | Phases `ph` in **degrees**; `{ generation, generateMs, fc, Qtc, frontCavityHz, openingResonanceHz, netVolumeL, complianceM3PerPa, bulkDelayMs, nfft, tailResidualDb, truncatedEnergyDb, appliedGainDb, cavityModes:[{nx,ny,nz,f}], coneModesHz:[...], response:[{f,db,ph}], impedance:[{f,ohm,ph}], warnings:[...] }` |
 | `ir` | `{ generation, sampleRate, samples:[...] }` (decimated to ≤ 2048 points for display) |
-| `geometry` | `{ width, height, depth, wall, baffle, back, backType, openingHeight, cutoutRadius, mounting, drivers:[{x,y,coneRadius,depth}], mic:{x,y,z,axis:[x,y,z]} }` in metres, cabinet frame (MODEL §0) — for the 3D view |
+| `geometry` | `{ width, height, depth, wall, baffle, back, backType, openingWidth, openingHeight, openingCenterY, cutoutRadius, mounting, drivers:[{x,y,coneRadius,depth,apexZ}], mic:{x,y,z,axis:[x,y,z]} }` lengths in metres, cabinet frame (MODEL §0); `backType` ∈ `"closed"|"open"|"halfOpen"`, `mounting` ∈ `"front"|"rear"` (names, not indices); `apexZ` = dust-cap apex z (negative: behind the baffle front plane) — for the 3D view |
 | `status` | `{ state: "idle"|"generating"|"invalid", errors:[...], speakerName, speakerProvenance, micName, generic:true|false }` |
 
 Native functions JS → C++ (`withNativeFunction`):
@@ -78,4 +78,8 @@ Native functions JS → C++ (`withNativeFunction`):
 | `requestState` | `{}` | re-emits `diagnostics`, `ir`, `geometry`, `status` |
 | `setMicPosition` | `{ offsetX, offsetY, distance }` (cm) | sets the three parameters as one gesture (3D gizmo drag) |
 
-The UI must also run in a plain browser (`plugin/web/index.html` opened from disk) with a mock backend (`mock.js`) that provides the same relays/events with canned data, so it can be developed and screenshotted without a host.
+The UI must also run in a plain browser (`plugin/web/index.html` served by any static server, e.g. `python3 -m http.server` — ES modules do not load from `file://`) with a mock backend (`mock.js`) that provides the same relays/events with canned data, so it can be developed and screenshotted without a host.
+
+Plugin shell obligations: serve JUCE 8's own `index.js` and `check_native_interop.js` (from `juce_gui_extra/native/javascript/`) at `juce/` next to `index.html`, plus every file under `plugin/web/` except `tests/`, `docs/`, `package.json`.
+
+Note on the default mic (rear-loaded, 2 cm in front of the dust cap): the capsule then sits inside the cutout, behind the baffle front plane. That is the interior case of MODEL §4.2/§8.1 and is intended, not a UI bug.

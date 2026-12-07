@@ -62,7 +62,7 @@ TEST_CASE("Large baffle: edge field far below direct field", "[diffraction][limi
 // Baffle step (Vanderkooy 1991): 0.5×0.5 m front face, source at its centre, receiver on axis at 50 m.
 // Below the baffle's own resonance the source radiates into full space: total = ½ direct (−6 dB).
 // Well above it (bin-averaged over 5–10 kHz) the total must return to the direct (half-space) field.
-TEST_CASE("Baffle step: −6 dB at low frequency, 0 dB at high frequency", "[diffraction][baffle]") {
+TEST_CASE("Baffle step: -6 dB at low frequency, 0 dB at high frequency", "[diffraction][baffle]") {
     const Air air = makeAir(20.0);
     const FrequencyGrid grid{48000.0, 8192};
     const BoxShape box{0.5, 0.5, 2.0};
