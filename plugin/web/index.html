@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Boxwright</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Browsers block ES modules loaded from file://. This banner is plain script, so it still runs there. -->
+  <div id="file-banner" class="banner" hidden>
+    This page loads ES modules, which browsers block when opened from disk. Serve the folder instead: run
+    <code>python3 -m http.server 8000</code> in <code>plugin/web</code>, then open <code>http://localhost:8000/</code>.
+  </div>
+  <script>
+    if (location.protocol === "file:") document.getElementById("file-banner").hidden = false;
+  </script>
+
+  <div class="app">
+    <header class="topbar">
+      <h1 class="brand">Boxwright</h1>
+      <span id="backend-badge" class="backend-badge" hidden></span>
+      <span class="topbar-spacer"></span>
+      <span class="hint">Drag the microphone in the 3D view. Drag the amber handle, or hold Shift, to change its distance.</span>
+    </header>
+
+    <main class="main">
+      <div class="left">
+        <section class="panel view-panel" aria-label="Cabinet 3D view">
+          <div class="panel-head">
+            <span id="view-caption" class="caption"></span>
+            <button id="reset-view" type="button" class="btn btn-small">Reset view</button>
+          </div>
+          <div id="view3d" class="view3d"></div>
+        </section>
+
+        <section class="panel plot-panel" aria-label="Plots">
+          <div class="panel-head">
+            <div class="tabs" role="tablist" aria-label="Plot">
+              <button type="button" role="tab" data-plot-mode="response" aria-selected="true">Response</button>
+              <button type="button" role="tab" data-plot-mode="impedance" aria-selected="false" tabindex="-1">Impedance</button>
+              <button type="button" role="tab" data-plot-mode="ir" aria-selected="false" tabindex="-1">IR</button>
+            </div>
+            <span id="plot-readout" class="readout"></span>
+          </div>
+          <div class="plot-box"><canvas id="plot-canvas"></canvas></div>
+        </section>
+
+        <details id="diagnostics" class="panel diagnostics">
+          <summary class="panel-summary">
+            <span>Diagnostics</span>
+            <span id="diag-generic" class="badge badge-generic" title="Generic preset: values are approximated, not measured." hidden>generic / approximated</span>
+            <span id="status-pill" class="pill pill-idle">Idle</span>
+          </summary>
+          <div class="panel-body"></div>
+        </details>
+      </div>
+
+      <aside class="right" aria-label="Controls">
+        <div id="controls-body" class="controls"></div>
+        <section id="export" class="group export" aria-labelledby="grp-export">
+          <h2 id="grp-export" class="group-title">Export IR</h2>
+          <div id="export-body"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
