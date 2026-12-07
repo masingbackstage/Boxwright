@@ -92,9 +92,8 @@ double kaiserWindow(const std::vector<double>& table, double s) {
 // the impulse is x_j = j − kHalf + ε. Since sin(π x_j) = (−1)^j sin(πε), the sinc needs one sine per impulse:
 //     sinc(x_j) = (−1)^j sin(πε) / (π x_j).
 // Returns c.
-int fractionalDelayTaps(double pos, const std::vector<double>& table, std::array<double, kTaps>& taps) {
-    const double c = std::floor(pos + 0.5);
-    const double eps = c - pos;
+// Normalised taps for the fractional offset ε = c − pos (tap j sits at c − kHalf + j).
+void tapsForOffset(double eps, const std::vector<double>& table, std::array<double, kTaps>& taps) {
     const double sinPiEpsOverPi = std::sin(kPi * eps) / kPi;
     const double halfSq = static_cast<double>(kHalf) * static_cast<double>(kHalf);
     for (std::size_t j = 0; j < static_cast<std::size_t>(kTaps); ++j) {
@@ -119,6 +118,40 @@ int fractionalDelayTaps(double pos, const std::vector<double>& table, std::array
     for (const double t : taps) sum += t;
     const double inverseSum = 1.0 / sum;
     for (double& t : taps) t *= inverseSum;
+}
+
+// Polyphase table of the normalised kernel at kPhases + 1 fractional offsets ε_i = −½ + i/kPhases, built once with
+// the exact construction above. A delay's taps are the linear interpolation of the two neighbouring rows: the
+// kernel is smooth in ε, so the interpolation error is ≈ |∂²h/∂ε²|·Δε²/8 ≈ 1e-6, below the kernel's own passband
+// error (≈ 3e-5), while the per-impulse cost drops from 65 window evaluations + sin to 65 multiply-adds. Rows are
+// unit-sum, so interpolated taps keep unit DC gain up to rounding.
+constexpr int kPhases = 1024;
+
+const std::vector<double>& polyphaseTable() {
+    static const std::vector<double> table = [] {
+        std::vector<double> t(static_cast<std::size_t>(kPhases + 1) * kTaps);
+        std::array<double, kTaps> row{};
+        for (int i = 0; i <= kPhases; ++i) {
+            const double eps = -0.5 + static_cast<double>(i) / kPhases;
+            tapsForOffset(eps, windowTable(), row);
+            std::copy(row.begin(), row.end(), t.begin() + static_cast<std::ptrdiff_t>(i) * kTaps);
+        }
+        return t;
+    }();
+    return table;
+}
+
+int interpolatedTaps(double pos, std::array<double, kTaps>& taps) {
+    const double c = std::floor(pos + 0.5);
+    const double eps = c - pos;  // (−½, ½]
+    const double u = (eps + 0.5) * kPhases;
+    int i = static_cast<int>(u);
+    if (i >= kPhases) i = kPhases - 1;
+    const double f = u - static_cast<double>(i);
+    const std::vector<double>& t = polyphaseTable();
+    const double* r0 = t.data() + static_cast<std::ptrdiff_t>(i) * kTaps;
+    const double* r1 = r0 + kTaps;
+    for (std::size_t j = 0; j < static_cast<std::size_t>(kTaps); ++j) taps[j] = r0[j] + f * (r1[j] - r0[j]);
     return static_cast<int>(c);
 }
 
@@ -130,7 +163,10 @@ DelayHistogram::DelayHistogram(const FrequencyGrid& grid, double minDelay, doubl
         throw std::invalid_argument("DelayHistogram: invalid frequency grid");
     if (!(minDelay >= 0.0) || !(maxDelay >= minDelay))
         throw std::invalid_argument("DelayHistogram: require 0 <= minDelay <= maxDelay");
-    t0_ = minDelay - kLeadSamples / internalRate_;
+    // The buffer origin is snapped to a multiple of the internal sample period, so an impulse at a given delay
+    // always lands at the same fractional position whatever the span: histograms built over different spans
+    // (e.g. one per field point vs. one shared by a diaphragm quadrature) agree to rounding.
+    t0_ = std::floor(minDelay * internalRate_ - kLeadSamples) / internalRate_;
     const double lastPos = (maxDelay - t0_) * internalRate_;
     const std::size_t len = static_cast<std::size_t>(std::ceil(lastPos)) + kTailSlack;
     // The buffer is transformed with N_int = 2·nfft points (internal bins = grid bins). Delays spanning more
@@ -143,7 +179,7 @@ DelayHistogram::DelayHistogram(const FrequencyGrid& grid, double minDelay, doubl
 
 void DelayHistogram::add(double delaySeconds, double weight) {
     std::array<double, kTaps> taps{};
-    const int c = fractionalDelayTaps((delaySeconds - t0_) * internalRate_, windowTable(), taps);
+    const int c = interpolatedTaps((delaySeconds - t0_) * internalRate_, taps);
     const int first = c - kHalf;
     if (first < 0 || static_cast<std::size_t>(first + kTaps) > buf_.size())
         throw std::out_of_range("DelayHistogram::add: delay outside [minDelay, maxDelay]");
@@ -162,7 +198,7 @@ void DelayHistogram::addToSet(std::vector<DelayHistogram>& set, double delaySeco
             throw std::invalid_argument("DelayHistogram::addToSet: histograms must share grid and delay span");
     }
     std::array<double, kTaps> taps{};
-    const int c = fractionalDelayTaps((delaySeconds - layout.t0_) * layout.internalRate_, windowTable(), taps);
+    const int c = interpolatedTaps((delaySeconds - layout.t0_) * layout.internalRate_, taps);
     const int first = c - kHalf;
     if (first < 0 || static_cast<std::size_t>(first + kTaps) > layout.buf_.size())
         throw std::out_of_range("DelayHistogram::addToSet: delay outside [minDelay, maxDelay]");
@@ -173,6 +209,15 @@ void DelayHistogram::addToSet(std::vector<DelayHistogram>& set, double delaySeco
         for (std::size_t j = 0; j < static_cast<std::size_t>(kTaps); ++j) dst[j] += w * taps[j];
     }
 }
+
+void DelayHistogram::addScaled(const DelayHistogram& src, double w) {
+    if (src.buf_.size() != buf_.size() || src.t0_ != t0_ || src.internalRate_ != internalRate_)
+        throw std::invalid_argument("DelayHistogram::addScaled: histograms must share grid and delay span");
+    if (w == 0.0) return;
+    for (std::size_t i = 0; i < buf_.size(); ++i) buf_[i] += w * src.buf_[i];
+}
+
+void DelayHistogram::clear() { std::fill(buf_.begin(), buf_.end(), 0.0); }
 
 void DelayHistogram::spectrum(std::vector<cplx>& out) const {
     const std::size_t fftLen = 2 * static_cast<std::size_t>(grid_.nfft);

@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace bw::radiation {
 
@@ -70,40 +71,47 @@ int patchesOnRing(double r, double rho0, double d, double tol) {
     return std::max(8, static_cast<int>(n));
 }
 
-} // namespace
-
-ApertureSpectra radiateAperture(const PlanarAperture& ap, const FieldPoint& fp, const FrequencyGrid& grid,
-                                const Air& air, const RayleighOptions& opt) {
-    if (!(ap.radius > 0.0)) throw std::invalid_argument("radiateAperture: radius must be positive");
-    if (ap.profiles.empty()) throw std::invalid_argument("radiateAperture: at least one profile is required");
+void checkInputs(const PlanarAperture& ap, const RayleighOptions& opt, const char* who) {
+    if (!(ap.radius > 0.0)) throw std::invalid_argument(std::string(who) + ": radius must be positive");
+    if (ap.profiles.empty()) throw std::invalid_argument(std::string(who) + ": at least one profile is required");
     if (!(opt.maxPatchPathError > 0.0) || opt.minRings < 1)
-        throw std::invalid_argument("radiateAperture: maxPatchPathError > 0 and minRings >= 1 are required");
+        throw std::invalid_argument(std::string(who) + ": maxPatchPathError > 0 and minRings >= 1 are required");
+}
+
+// Delay span [min, max] of the disc as seen from fp: nearest point at d (or the rim when fp is outside the disc's
+// shadow), farthest point on the rim opposite fp.
+void delaySpan(const PlanarAperture& ap, const FieldPoint& fp, const Air& air, double& tMin, double& tMax,
+               const char* who) {
     const double d = fp.position.z - ap.centre.z;
     if (!(d > 0.0))
-        throw std::invalid_argument("radiateAperture: field point must lie in front of the aperture (z > centre.z)");
-    const Vec3 axis = fp.axis.normalized();
-    if (!(fp.axis.norm() > 0.0)) throw std::invalid_argument("radiateAperture: field-point axis must be nonzero");
-
+        throw std::invalid_argument(std::string(who) + ": field point must lie in front of the aperture (z > centre.z)");
+    if (!(fp.axis.norm() > 0.0)) throw std::invalid_argument(std::string(who) + ": field-point axis must be nonzero");
     const double a = ap.radius;
+    const double rho0 = std::hypot(fp.position.x - ap.centre.x, fp.position.y - ap.centre.y);
+    const double rNear = rho0 <= a ? d : std::sqrt(d * d + (rho0 - a) * (rho0 - a));
+    tMin = rNear / air.c;
+    tMax = std::sqrt(d * d + (rho0 + a) * (rho0 + a)) / air.c;
+}
+
+// Visits every quadrature patch of the disc for field point fp and calls visit(delay, wA, wB, wC) with
+// wA = dS/R, wB = dS (m̂·R⃗)/R², wC = dS (m̂·R⃗)/R³ (see the header comment); after the patches of one ring node it
+// calls endRing(profileValues) with the profile values at that radius. The profiles are radial, so a ring's
+// patches can be deposited once into geometric histograms and scaled into each profile at endRing: the per-patch
+// cost does not grow with the number of profiles. The patch set depends only on the geometry.
+template <typename Visit, typename EndRing>
+void forEachPatch(const PlanarAperture& ap, const FieldPoint& fp, const FrequencyGrid& grid, const Air& air,
+                  const RayleighOptions& opt, std::vector<double>& profileValues, Visit&& visit, EndRing&& endRing) {
+    const Vec3 axis = fp.axis.normalized();
+    const double a = ap.radius;
+    const double d = fp.position.z - ap.centre.z;
     const double rho0 = std::hypot(fp.position.x - ap.centre.x, fp.position.y - ap.centre.y);
     const double lambdaMin = air.c / (0.5 * grid.sampleRate);
     const double tol = opt.maxPatchPathError * lambdaMin;
     const bool onAxisIsotropic = rho0 <= 1e-12 * a && std::hypot(axis.x, axis.y) <= 1e-12;
-
-    // Delay range over the disc: nearest point at d (or the rim when the point is outside the disc's shadow),
-    // farthest point on the rim opposite the field point.
-    const double rNear = rho0 <= a ? d : std::sqrt(d * d + (rho0 - a) * (rho0 - a));
-    const double minDelay = rNear / air.c;
-    const double maxDelay = std::sqrt(d * d + (rho0 + a) * (rho0 + a)) / air.c;
-
     const std::size_t P = ap.profiles.size();
-    std::vector<DelayHistogram> hist;
-    hist.reserve(3 * P);
-    for (std::size_t i = 0; i < 3 * P; ++i) hist.emplace_back(grid, minDelay, maxDelay);
+    profileValues.assign(P, 0.0);
 
     const std::vector<double> edges = radialEdges(a, rho0, d, lambdaMin / 8.0, opt.minRings);
-    std::vector<double> weights(3 * P, 0.0);
-    std::vector<double> profileValues(P, 0.0);
     for (std::size_t i = 0; i + 1 < edges.size(); ++i) {
         const double width = edges[i + 1] - edges[i];
         const double mid = 0.5 * (edges[i] + edges[i + 1]);
@@ -120,18 +128,43 @@ ApertureSpectra radiateAperture(const PlanarAperture& ap, const FieldPoint& fp, 
                 const Vec3 rv = fp.position - y;
                 const double R = rv.norm();
                 const double mR = axis.dot(rv);
-                const double wA = dS / R;
-                const double wB = dS * mR / (R * R);
-                const double wC = dS * mR / (R * R * R);
-                for (std::size_t p = 0; p < P; ++p) {
-                    weights[3 * p] = profileValues[p] * wA;
-                    weights[3 * p + 1] = profileValues[p] * wB;
-                    weights[3 * p + 2] = profileValues[p] * wC;
-                }
-                DelayHistogram::addToSet(hist, R / air.c, weights);
+                visit(R / air.c, dS / R, dS * mR / (R * R), dS * mR / (R * R * R));
             }
+            endRing(profileValues);
         }
     }
+}
+
+} // namespace
+
+ApertureSpectra radiateAperture(const PlanarAperture& ap, const FieldPoint& fp, const FrequencyGrid& grid,
+                                const Air& air, const RayleighOptions& opt) {
+    checkInputs(ap, opt, "radiateAperture");
+    double minDelay = 0.0, maxDelay = 0.0;
+    delaySpan(ap, fp, air, minDelay, maxDelay, "radiateAperture");
+
+    const std::size_t P = ap.profiles.size();
+    std::vector<DelayHistogram> hist;
+    hist.reserve(3 * P);
+    for (std::size_t i = 0; i < 3 * P; ++i) hist.emplace_back(grid, minDelay, maxDelay);
+
+    std::vector<DelayHistogram> ring;  // geometric A, B, C histograms of the current ring node
+    for (int i = 0; i < 3; ++i) ring.emplace_back(grid, minDelay, maxDelay);
+    std::vector<double> w3(3, 0.0);
+    std::vector<double> profileValues;
+    forEachPatch(
+        ap, fp, grid, air, opt, profileValues,
+        [&](double delay, double wA, double wB, double wC) {
+            w3[0] = wA;
+            w3[1] = wB;
+            w3[2] = wC;
+            DelayHistogram::addToSet(ring, delay, w3);
+        },
+        [&](const std::vector<double>& pv) {
+            for (std::size_t p = 0; p < P; ++p)
+                for (std::size_t q = 0; q < 3; ++q) hist[3 * p + q].addScaled(ring[q], pv[p]);
+            for (DelayHistogram& h : ring) h.clear();
+        });
 
     ApertureSpectra out;
     out.minDelay = minDelay;
@@ -149,6 +182,64 @@ ApertureSpectra radiateAperture(const PlanarAperture& ap, const FieldPoint& fp, 
             const cplx jwOver2Pi = kJ * (rho * grid.omega(k) / kTwoPi);  // jωρ/2π; exactly 0 at DC
             out.pressure[p][k] = jwOver2Pi * spA[k];
             out.gradient[p][k] = -jwOver2Pi * spB[k] - (rho * c / kTwoPi) * spC[k];
+        }
+    }
+    return out;
+}
+
+MicApertureSpectra radiateApertureToMic(const PlanarAperture& ap, const std::vector<FieldPoint>& points,
+                                        const std::vector<double>& pointWeights, double alpha,
+                                        const FrequencyGrid& grid, const Air& air, const RayleighOptions& opt) {
+    checkInputs(ap, opt, "radiateApertureToMic");
+    if (points.empty() || points.size() != pointWeights.size())
+        throw std::invalid_argument("radiateApertureToMic: points and pointWeights must be non-empty and equal size");
+    double minDelay = 1e300, maxDelay = -1e300;
+    for (const FieldPoint& fp : points) {
+        double t0 = 0.0, t1 = 0.0;
+        delaySpan(ap, fp, air, t0, t1, "radiateApertureToMic");
+        minDelay = std::min(minDelay, t0);
+        maxDelay = std::max(maxDelay, t1);
+    }
+
+    // s = Σ_q w_q [α p_q + (1−α) g_q] = (jωρ/2π)·Σ w_q(α A − (1−α) B) − (1−α)(ρc/2π)·Σ w_q C (MODEL §8.2, §10):
+    // two histograms per profile, shared by all points (the histogram is linear in its weights).
+    const std::size_t P = ap.profiles.size();
+    std::vector<DelayHistogram> hist;
+    hist.reserve(2 * P);
+    for (std::size_t i = 0; i < 2 * P; ++i) hist.emplace_back(grid, minDelay, maxDelay);
+    std::vector<DelayHistogram> ring;  // geometric histograms of the current ring node
+    for (int i = 0; i < 2; ++i) ring.emplace_back(grid, minDelay, maxDelay);
+    std::vector<double> w2(2, 0.0);
+    std::vector<double> profileValues;
+    for (std::size_t q = 0; q < points.size(); ++q) {
+        const double wq = pointWeights[q];
+        forEachPatch(
+            ap, points[q], grid, air, opt, profileValues,
+            [&](double delay, double wA, double wB, double wC) {
+                w2[0] = wq * (alpha * wA - (1.0 - alpha) * wB);
+                w2[1] = wq * wC;
+                DelayHistogram::addToSet(ring, delay, w2);
+            },
+            [&](const std::vector<double>& pv) {
+                for (std::size_t p = 0; p < P; ++p)
+                    for (std::size_t r = 0; r < 2; ++r) hist[2 * p + r].addScaled(ring[r], pv[p]);
+                for (DelayHistogram& h : ring) h.clear();
+            });
+    }
+
+    MicApertureSpectra out;
+    out.minDelay = minDelay;
+    const std::size_t nb = grid.numBins();
+    out.output.assign(P, std::vector<cplx>(nb));
+    std::vector<cplx> sp1, sp2;
+    const double rho = air.rho;
+    const double c = air.c;
+    for (std::size_t p = 0; p < P; ++p) {
+        hist[2 * p].spectrum(sp1);
+        hist[2 * p + 1].spectrum(sp2);
+        for (std::size_t k = 0; k < nb; ++k) {
+            const cplx jwOver2Pi = kJ * (rho * grid.omega(k) / kTwoPi);
+            out.output[p][k] = jwOver2Pi * sp1[k] - ((1.0 - alpha) * rho * c / kTwoPi) * sp2[k];
         }
     }
     return out;
