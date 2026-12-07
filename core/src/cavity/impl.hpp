@@ -104,10 +104,9 @@ struct CavityModel::Impl {
     // Index of the unordered port pair {a, b} in the triangular pair arrays.
     std::size_t tri(int a, int b) const;
 
-    // Lining-dependent wall absorption (MODEL §5.3, §5.4): Re β for the modal damping at frequency f_eval,
-    // and the random-incidence absorption α_w of a non-opening wall at frequency f (§5.4).
+    // Lining-dependent wall admittance (MODEL §5.3): Re β for the modal damping and the continuum damping, at
+    // frequency f_eval. Absorption does not enter the diffuse resistance (MODEL §5.4), so no α is needed here.
     double reBeta(double fEval) const;
-    double wallAlpha(double f) const;
 
     // Modal damping δ_n of one mode at its rigid-wall frequency (MODEL §5.3); (0,0,0) evaluates the
     // lining at the nominal frequency instead.

@@ -68,18 +68,6 @@ double CavityModel::Impl::reBeta(double f) const {
     return (1.0 - coverage) * bare + coverage * lin;
 }
 
-double CavityModel::Impl::wallAlpha(double f) const {
-    // Random-incidence absorption of a non-opening wall (MODEL §5.4). The lined fraction uses the
-    // normal-incidence absorption 1 − |R|², R = (Z_s − ρc)/(Z_s + ρc), as a proxy (documented in the report).
-    const double bare = constants::kBareWoodAbsorption;
-    if (!lined) return bare;
-    const double rc = air.rhoC();
-    const cplx zs = porousLayerSurfaceImpedance(f, sigma, liningD, air);
-    const cplx r = (zs - rc) / (zs + rc);
-    const double lin = std::clamp(1.0 - std::norm(r), 0.0, 1.0);
-    return (1.0 - coverage) * bare + coverage * lin;
-}
-
 double CavityModel::Impl::decay(int nx, int ny, int nz, double frequency) const {
     if (!opt.enableLosses) return 0.0;
     const bool zero = nx == 0 && ny == 0 && nz == 0;

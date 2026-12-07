@@ -112,21 +112,16 @@ void CavityModel::Impl::diffuseDrivers(double omega, std::vector<cplx>& Z) const
     const int N = nDrv;
     Z.assign(static_cast<std::size_t>(N) * N, cplx{});
     const double k = omega / air.c;
-    const double f = omega / kTwoPi;
-    const double rc = air.rhoC();
-    const double S = geo.surfaceArea;
-    // ᾱ: area-weighted random-incidence absorption; the opening counts α = 1 (MODEL §5.4, §5.5).
-    const double alphaW = wallAlpha(f);
-    const double alphaBar = std::clamp(alphaW + (1.0 - alphaW) * openArea / S, 1e-6, 1.0);
-    // Reverberant term R_rev = 4ρc(1−ᾱ)/(ᾱ S_tot) (MODEL §5.4).
-    const double rRev = 4.0 * rc * (1.0 - alphaBar) / (alphaBar * S);
+    // Z^diff_ii = Z^pist_half(ka) and Z^diff_i≠j = mutual baffled-piston impedance (MODEL §5.4). There is no
+    // reverberant term: the frequency-averaged power a source feeds into a reverberant box equals its half-space
+    // power, so absorption (ᾱ) does not enter the resistance at all.
     const cplx piston = radiation::baffledPistonImpedance(k, drvA, air);
     // Front-loaded drivers keep only the duct's series mass above f_switch (MODEL §4.3).
     const cplx ductMass = ductRadius > 0.0
                               ? kJ * omega * air.rho * ductLength / (kPi * ductRadius * ductRadius)
                               : cplx{};
     for (int i = 0; i < N; ++i) {
-        Z[static_cast<std::size_t>(i) * N + i] = piston + rRev + (frontLoaded[i] ? ductMass : cplx{});
+        Z[static_cast<std::size_t>(i) * N + i] = piston + (frontLoaded[i] ? ductMass : cplx{});
         for (int j = 0; j < N; ++j) {
             if (j == i) continue;
             const double d = drvDist[static_cast<std::size_t>(i) * N + j];
@@ -181,16 +176,11 @@ void CavityModel::Impl::diffuseResistances(double f, std::vector<double>& rho) c
     const int N = nDrv;
     rho.assign(static_cast<std::size_t>(N) * (N + 1) / 2, 0.0);
     const double k = kTwoPi * f / air.c;
-    const double S = geo.surfaceArea;
-    // ᾱ and R_rev exactly as in diffuseDrivers (MODEL §5.4); the reverberant term sits on the diagonal only.
-    const double alphaW = wallAlpha(f);
-    const double alphaBar = std::clamp(alphaW + (1.0 - alphaW) * openArea / S, 1e-6, 1.0);
-    const double rRev = 4.0 * air.rhoC() * (1.0 - alphaBar) / (alphaBar * S);
     const cplx piston = radiation::baffledPistonImpedance(k, drvA, air);
     for (int a = 0; a < N; ++a) {
         for (int b = a; b < N; ++b) {
             const double d = drvDist[static_cast<std::size_t>(a) * N + b];
-            const cplx z = a == b ? piston + rRev
+            const cplx z = a == b ? piston
                                   : (d > 0.0 ? radiation::mutualPistonImpedance(k, drvA, drvA, d, air) : piston);
             rho[tri(a, b)] = (2.0 / kPi) * z.real();  // ρ_ij = (2/π) Re Z^diff_ij (MODEL §5.4)
         }
