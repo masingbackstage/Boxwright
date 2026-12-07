@@ -324,7 +324,9 @@ $\beta$ is frequency-independent, so the edge integral is again a delay histogra
 
 For a slanted cabinet (phase 4) the upper/lower baffle junction is an additional wedge with exterior angle $\pi + $ slant angle.
 
-Validity: first-order diffraction only. Second-order (edge-to-edge) is included only for rear paths (§8.5). For close mics the diffracted field is ≈ 20–40 dB below the direct field and the model's accuracy there is irrelevant; for distant mics it matters and is good to within the first-order assumption.
+Normalization: the source strength is that of the free monopole of §8.1, $e^{-jkR}/(4\pi R)$ per unit, so the prefactor above carries an extra $1/(4\pi)$ relative to the bare BTM kernel; it is fixed independently by the GTD (Keller) wedge-coefficient limit in the tests.
+
+Validity: first-order diffraction only. Second-order (edge-to-edge) is included only for rear paths (§8.5). First-order BTM is exact for a single wedge but not for a closed box: the low-frequency limit of a far on-axis baffle step comes out ≈ −7.3 dB instead of the exact −6.0 dB (measured, 0.5 m square face; the missing part is carried by edge-to-edge paths). For close mics the diffracted field is ≈ 20–40 dB below the direct field and the model's accuracy there is irrelevant; for distant mics it matters and is good to within the first-order assumption.
 
 ### 8.5 Rear radiation (open / half-open)
 
@@ -464,7 +466,7 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 5. **Single temperature**, still air.
 6. **Fully open back** radiates as an aperture in a rigid back plane (§5.5): opening radiation mass ≈ 25 % high.
 7. **Front-loaded frame offset**: the aperture plane for front-loaded drivers is treated as baffled by an infinite plane (the frame flange + baffle, offset $t_g$ ignored for the Rayleigh integral; included for diffraction geometry).
-8. **Edge diffraction** first order (front), second order (rear); no third order.
+8. **Edge diffraction** first order (front), second order (rear); no third order. Consequence: the far-field baffle step of a closed box settles near −7.3 dB instead of −6.0 dB at very low frequency (§8.4); close-mic IRs are unaffected (diffracted field 20–40 dB below direct).
 9. **Fitted breakup parameters** are effective values (magnitude-only data is non-unique).
 10. **Air-load bookkeeping** ($M_{air,free}$) is an approximation tied to how datasheet $M_{ms}$ was measured.
 11. **No room.** Off by default per spec.

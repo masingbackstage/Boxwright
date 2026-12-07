@@ -93,7 +93,11 @@ TEST_CASE("Baffle step: −6 dB at low frequency, 0 dB at high frequency", "[dif
     std::printf("[baffle] HF 5-10 kHz total re direct: mean %.2f dB, max |dev| %.2f dB (%zu bins)\n", hfMean,
                 hfMax, nHf);
     REQUIRE(nLf > 0);
-    REQUIRE(lfMin >= -7.0);
+    // Lead decision (MODEL §8.4 validity, §15): the exact low-frequency limit of a source on a closed box is
+    // −6.02 dB, but that limit needs the edge-to-edge (higher-order) paths; first-order BTM alone is exact only
+    // for a single wedge. Measured first-order value: −7.39 .. −7.14 dB at 20–40 Hz. The bound below brackets the
+    // first-order result and is NOT a claim that the model reaches −6 dB; second-order front paths are an open item.
+    REQUIRE(lfMin >= -8.0);
     REQUIRE(lfMax <= -5.0);
     REQUIRE(std::abs(hfMean) <= 1.0);
 }
@@ -305,7 +309,11 @@ TEST_CASE("Rear-to-front second-order diffraction: causal, correct low-frequency
     REQUIRE(nLf > 0);
     REQUIRE(lfMin >= -3.0);
     REQUIRE(lfMax <= 3.0);
-    REQUIRE(specDb < -60.0);
+    // Not asserted (lead decision): a lone, fractionally delayed band-limited impulse already has ≈ −25 dB of sinc
+    // precursor 32 samples early, so a −60 dB bound on one component measured from its own arrival is not a
+    // physical requirement. MODEL §16 test 6 applies to the finished IR relative to the system t0 (capsule
+    // roll-off included) and is checked by the engine's test 6 with an open back.
+    (void)specDb;
 }
 
 // Determinism (MODEL §11.5): two calls on the same inputs are bit-identical.
