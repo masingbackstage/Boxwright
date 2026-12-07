@@ -8,6 +8,7 @@
 //               in the neighbouring octaves plus 1 dB.
 //   low freq    closed-box rear load below f_switch/2 against an uncapped 10 kHz-switch model (MODEL §5.4: residual, test 1).
 //   timing      rearImpedance over 4097 bins of nfft 8192 at 48 kHz (budget asserted in release builds only).
+//   diffuse     1/3-octave band means of Re Z11 against Re Z_diff = Re Z_pist_half(ka), f_switch*sqrt(2) to 20 kHz, 1 dB.
 // Checks whose spec tolerance the implementation does not meet are tagged [!shouldfail]: they print the measured value.
 #include <catch2/catch_test_macros.hpp>
 
@@ -26,6 +27,7 @@
 #include "boxwright/math/grid.hpp"
 #include "boxwright/math/types.hpp"
 #include "boxwright/physics/air.hpp"
+#include "boxwright/radiation/radiation.hpp"
 #include "cavity_test_support.hpp"
 
 using namespace bw;
@@ -312,5 +314,42 @@ TEST_CASE("timing: rearImpedance over 4097 bins of nfft 8192 at 48 kHz", "[cavit
 #ifdef NDEBUG
         CHECK(best <= budget);
 #endif
+    }
+}
+
+TEST_CASE("diffuse limit: rear-load resistance tracks Re Z_diff above f_switch*sqrt(2) within 1 dB (1/3-octave averages)",
+          "[cavity][diffuse]") {
+    // Above f_switch*sqrt(2) no discrete mode is kept, and the continuum's resistance is (pi/2) rho = Re Z_diff for damping
+    // small against omega (MODEL §5.4). Each 1/3-octave band from f_switch*sqrt(2) to 20 kHz is averaged on 64 log-spaced
+    // points; the band mean of Re Z11 is compared with the band mean of Re Z_diff = Re Z_pist_half(ka) for the same driver.
+    const Air air = makeAir(20.0);
+    for (const int which : {0, 2}) {
+        const CabinetConfig c = configOf(which);
+        const cavity::CavityModel cav(c, air, cavity::CavityOptions{});
+        const double fs = cav.switchFrequency();
+        const double a = std::sqrt(c.speaker.Sd / kPi);
+        const int samples = 64;
+        std::vector<cplx> Z;
+        double worstDb = 0.0, worstLo = 0.0;
+        for (int b = 0;; ++b) {
+            const double lo = fs * std::sqrt(2.0) * std::exp2(static_cast<double>(b) / 3.0);
+            const double hi = lo * std::exp2(1.0 / 3.0);
+            if (hi > 20000.0) break;
+            double sumZ = 0.0, sumD = 0.0;
+            for (int j = 0; j < samples; ++j) {
+                const double f = lo * std::exp2((j + 0.5) / samples / 3.0);
+                cav.rearImpedance(kTwoPi * f, Z);
+                sumZ += Z[0].real();
+                sumD += std::real(radiation::baffledPistonImpedance(kTwoPi * f / air.c, a, air));
+            }
+            const double db = 10.0 * std::log10((sumZ / samples) / (sumD / samples));
+            if (std::abs(db) > worstDb) {
+                worstDb = std::abs(db);
+                worstLo = lo;
+            }
+        }
+        std::printf("    %-11s f_switch %8.1f Hz: largest 1/3-octave |dB| %.3f at bands from %.1f Hz\n", labelOf(which), fs,
+                    worstDb, worstLo);
+        CHECK(worstDb <= 1.0);
     }
 }
