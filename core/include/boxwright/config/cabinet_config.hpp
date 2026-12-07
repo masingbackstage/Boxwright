@@ -182,7 +182,7 @@ struct ModelOptions {
     int waveguideDecimation = 4;      // MODEL §4.2
     int waveguideSections = 28;       // N_s
     int waveguideMaxModes = 24;       // N_b cap
-    int openingPatchesX = 8, openingPatchesY = 8;
+    int openingPatchesX = 4, openingPatchesY = 4;  // MODEL §5.5 default
     bool enableBreakup = true;
     bool enableCavityModes = true;
     bool enableDiffraction = true;

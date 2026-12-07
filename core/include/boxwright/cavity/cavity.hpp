@@ -34,7 +34,7 @@ struct OpeningPatch {
 struct CavityOptions {
     double switchHz = 0.0;           // 0 = auto: max(3c/min(L), 800 Hz)
     int maxModes = 600;
-    int patchesX = 8, patchesY = 8;  // opening discretization
+    int patchesX = 4, patchesY = 4;  // opening discretization (MODEL §5.5 default)
     bool enableModes = true;         // false → n = 0 (lumped compliance) only, used by test 1a
     bool enableLosses = true;        // false → δ = 0 (lossless), used by test 1a
     bool enableResidual = true;      // truncation residual mass (MODEL §5.2)
