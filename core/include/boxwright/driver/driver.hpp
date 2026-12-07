@@ -27,6 +27,8 @@ cplx voiceCoilImpedance(const SpeakerPreset& sp, double omega);
 cplx sourceImpedance(const AmpConfig& amp, double omega);
 
 // MODEL §3.4 n=0: rigid-mode in-vacuo mechanical impedance Z_0 = jωM_md + R_ms + 1/(jωC_ms), kg/s.
+// At ω = 0 the compliance term diverges; the function returns the finite sentinel 1e30 (kg/s) instead of
+// NaN. Callers that divide by Z_0 + … then get the DC limit Z_in = Z_e(0) = Re without special-casing.
 cplx rigidModeImpedance(const SpeakerPreset& sp, const DerivedTS& ts, double omega);
 
 // Single rigid-piston driver input impedance (Ω) given the TOTAL external acoustic load on the
@@ -38,13 +40,20 @@ cplx rigidInputImpedance(const SpeakerPreset& sp, const DerivedTS& ts, double om
 // Electrical network (MODEL §6.3). Given the N×N driver impedance matrix Zdrv (row-major, V = Zdrv·I,
 // V_i/I_i = voltage/current at driver i's terminals), the source impedance and the topology, returns
 // the driver currents I (A) per 1 V of source open-circuit voltage E, and the total impedance seen
-// by the amplifier (Ω).
-//  Parallel: all drivers across the same node. Series: one loop. SeriesParallel (N = 4 only):
-//  drivers {0,1} in series, {2,3} in series, the two strings in parallel. Generalizes to even N as
-//  N/2 parallel strings of 2 when N is even and > 2.
+// by the amplifier (Ω), (1 − Zs·I_src)/I_src. That impedance does not depend on Zs; Zs only scales I.
+//  Parallel: all drivers across the same pair of terminals.
+//  Series: one loop; every driver carries the source current.
+//  SeriesParallel: N even and ≥ 4; pairs {0,1}, {2,3}, … each in series, the N/2 pairs in parallel.
+//  Auto is accepted only for n = 1 (one driver has one topology); the caller resolves it from the
+//  layout otherwise.
+// Malformed arguments (n < 1, Zdrv not n×n, Auto with n > 1, SeriesParallel with odd n or n < 4)
+// throw std::invalid_argument: they are caller bugs, checked once per call before any arithmetic.
+// A singular or non-finite system is reported through `solved`, not by throwing, because this is
+// called once per frequency.
 struct NetworkSolution {
     std::vector<cplx> currents;   // I_i per volt
     cplx inputImpedance;          // load seen by the amp (excluding Z_s)
+    bool solved = false;          // false: singular or non-finite; currents and inputImpedance are NaN
 };
 NetworkSolution solveNetwork(const std::vector<cplx>& Zdrv, int n, WiringKind kind, cplx Zs);
 
