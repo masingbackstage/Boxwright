@@ -94,7 +94,7 @@ struct IrEngine::Impl {
     CacheSlot<cavity::CavityModel> cav;
     CacheSlot<std::vector<DriverRadiation>> rad;
     CacheSlot<RearRadiation> rear;
-    std::vector<cplx> lastH;
+    std::vector<cplx> lastH, lastZin;
     int lastNfft = 0;
 };
 
@@ -107,6 +107,7 @@ IrEngine::IrEngine() : impl_(new Impl) {}
 IrEngine::~IrEngine() { delete impl_; }
 
 std::vector<cplx> IrEngine::lastSpectrum() const { return impl_->lastH; }
+std::vector<cplx> IrEngine::lastInputImpedance() const { return impl_->lastZin; }
 int IrEngine::lastFftSize() const { return impl_->lastNfft; }
 
 IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spec) {
@@ -595,6 +596,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     const double Qmc = wc * Mt / Rm;
                     const double Qec = wc * Mt * (sp.Re + rsShare) / (sp.Bl * sp.Bl);
                     d.fc = wc / kTwoPi;
+                    d.movingMass = Mt;
                     d.Qtc = Qmc * Qec / (Qmc + Qec);
                 }
                 break;
@@ -604,6 +606,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
     }
 
     impl_->lastH = H;
+    impl_->lastZin = Zin;
     impl_->lastNfft = nfft;
     result.ir = std::move(sres.ir);
     d.generateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
