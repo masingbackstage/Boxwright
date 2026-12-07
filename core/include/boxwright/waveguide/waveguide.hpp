@@ -40,15 +40,25 @@ struct FrontPathGeometry {
 FrontPathGeometry frontPathGeometry(const CabinetConfig& c, int driverIndex);
 
 struct WaveguideOptions {
-    int sections = 28;             // N_s
-    int maxModes = 24;             // N_b cap (MODEL §4.2); 1 = plane mode only (cylinder reference, tests)
-    int extraEvanescent = 4;       // N_b = propagating modes + this, capped at maxModes (MODEL §4.2)
+    // Stair-case sections requested from the geometry (the stair is built from the cone and frame geometry).
+    int sections = 28;
+    // Duct-mode count cap (MODEL §4.2); 1 = plane mode only (cylinder reference, tests).
+    int maxModes = 24;
+    // Evanescent modes kept above the propagating ones (MODEL §4.2). Each section s has a FIXED duct-mode count
+    //   N_s = clamp(p_s + extraEvanescent, 3, maxModes),  p_s = propagating modes of section s at fMax,
+    // frequency-independent so the exact solution is smooth in ω. The counts are made non-decreasing toward the
+    // aperture (frontpath.cpp), and numApertureModes() returns the aperture's count.
+    int extraEvanescent = 4;
     int decimation = 4;            // superseded by anchorSpacingHz (absolute anchors); ignored
     // MODEL §4.2 anchors: exact solves at f_j = j·anchorSpacingHz, absolute (independent of the grid), and
     // interpolation to the bins with a Kaiser-windowed sinc of kernelTaps taps (kernelBeta). See frontpath.cpp.
     double anchorSpacingHz = 20.0;
     int kernelTaps = 12;
     double kernelBeta = 8.0;
+    // Executor for the independent anchor solves. Empty = serial. Called as parallelFor(count, body): body(i) must run
+    // exactly once for every i in [0, count), on any thread and in any order. Each anchor writes only its own slot and
+    // reads only the immutable setup, so the result is bit-identical for every executor. The module creates no threads.
+    std::function<void(int count, const std::function<void(int)>& body)> parallelFor;
 };
 
 class FrontPath {
@@ -70,7 +80,7 @@ public:
 
     const FrontPathGeometry& geometry() const;
     int numStructuralModes() const;                 // M (= modes.omega.size())
-    int numApertureModes() const;                   // N_ap: aperture radial modes exported for radiation
+    int numApertureModes() const;                   // N_ap: the aperture section's duct-mode count (fixed, see WaveguideOptions)
 
     // Generalised front load on the structural modes at bin k (M×M, row-major), N·s/m:
     //   F_n(front) = −Σ_n' Zf[n][n'] · a_n'   (a = modal velocities). Symmetric (reciprocity).

@@ -7,6 +7,7 @@
 #include "impl.hpp"
 
 #include <cmath>
+#include <stdexcept>
 
 namespace bw::waveguide {
 
@@ -51,7 +52,8 @@ double modeValue(const FrontPath::Impl& I, int m, double R, double r) {
 }  // namespace
 
 // Builds planes 0..S (S sections). Plane 0: back face of section 0 (cap side, source only). Plane p in 1..S−1:
-// junction between sections p−1 and p. Plane S: aperture (no junction, no source).
+// junction between sections p−1 and p. Plane S: aperture (no junction, no source). Section p has I.secN[p] modes,
+// so the source and junction blocks of plane p are sized by the counts of the sections they touch (MODEL §4.2).
 //
 // Radiator samples: a sample at radius r lies on the tread of the first plane p whose section radius satisfies
 // r ≤ R_p (annulus (R_{p−1}, R_p]); its volume rate Q_j·ψ^{(p)}_m(r) is injected into section p (the wide side of
@@ -60,37 +62,46 @@ double modeValue(const FrontPath::Impl& I, int m, double R, double r) {
 // belong to a rigid frame, not to the stair (documented in geometry.cpp).
 void buildPlanes(FrontPath::Impl& I, const std::vector<RadiatorSample>& samples) {
     const int S = static_cast<int>(I.wall.sections.size());
-    const int N = I.Nmax;
     const int M = I.M;
     I.planes.assign(static_cast<std::size_t>(S + 1), Junction{});
     auto R = [&](int p) { return I.wall.sections[static_cast<std::size_t>(p)].R; };
+    auto N = [&](int p) { return I.secN[static_cast<std::size_t>(p)]; };
 
-    for (int p = 0; p <= S; ++p) {
-        Junction& J = I.planes[static_cast<std::size_t>(p)];
-        J.Src = CMat::Zero(N, M);
-    }
+    for (int p = 0; p < S; ++p) I.planes[static_cast<std::size_t>(p)].Src = CMat::Zero(N(p), M);
+    I.planes[static_cast<std::size_t>(S)].Src = CMat::Zero(0, M);
 
     for (int p = 1; p < S; ++p) {
         Junction& J = I.planes[static_cast<std::size_t>(p)];
         J.hasJunction = true;
         const double rb = R(p - 1), rf = R(p);
+        const int nb = N(p - 1), nf = N(p);
         J.expanding = rf >= rb;
-        J.wideIsBack = !J.expanding;
         if (std::abs(rf - rb) <= 1e-12 * rf) {
-            J.M = CMat::Identity(N, N);
+            // Equal radii: identity projection (orthonormal modes). The counts are equal by construction.
+            if (nb != nf) throw std::logic_error("buildPlanes: equal radii with unequal duct-mode counts");
+            J.M = CMat::Identity(nf, nf);
             continue;
         }
-        J.M = CMat::Zero(N, N);
-        for (int n = 0; n < N; ++n) {
-            for (int m = 0; m < N; ++m) {
-                // Expanding: n indexes the narrow (back) disk. Contracting: n indexes the narrow (front) disk.
-                const double g = J.expanding ? junctionProjection(rb, rf, n, m) : junctionProjection(rf, rb, n, m);
-                J.M(n, m) = cplx{g, 0.0};
+        if (J.expanding) {
+            // Narrow back section p−1 (rows, nb modes), wide front section p (columns, nf modes). Rectangular: the
+            // count sweep (frontpath.cpp) keeps nb ≤ nf.
+            J.M = CMat::Zero(nb, nf);
+            for (int n = 0; n < nb; ++n) {
+                for (int m = 0; m < nf; ++m) J.M(n, m) = cplx{junctionProjection(rb, rf, n, m), 0.0};
             }
+        } else {
+            // Narrow front section p (rows), wide back section p−1 (columns). The count sweep gives equal counts.
+            if (nb != nf) throw std::logic_error("buildPlanes: contracting junction with unequal duct-mode counts");
+            J.M = CMat::Zero(nf, nf);
+            for (int n = 0; n < nf; ++n) {
+                for (int m = 0; m < nf; ++m) J.M(n, m) = cplx{junctionProjection(rf, rb, n, m), 0.0};
+            }
+            J.Minv = J.M.inverse();
         }
     }
 
     for (const RadiatorSample& s : samples) {
+        if (s.r > R(S - 1)) continue;  // outside the stair: rigid frame, not a radiator tread
         int p = S - 1;
         for (int q = 0; q < S; ++q) {
             if (s.r <= R(q)) {
@@ -98,11 +109,10 @@ void buildPlanes(FrontPath::Impl& I, const std::vector<RadiatorSample>& samples)
                 break;
             }
         }
-        if (s.r > R(S - 1)) continue;  // outside the stair: rigid frame, not a radiator tread
         Junction& J = I.planes[static_cast<std::size_t>(p)];
         if (p > 0 && !J.expanding) continue;  // contracting steps carry no radiator (see geometry.cpp)
         J.hasSource = true;
-        for (int m = 0; m < N; ++m) {
+        for (int m = 0; m < N(p); ++m) {
             const double psi = modeValue(I, m, R(p), s.r);
             for (int j = 0; j < M; ++j) {
                 J.Src(m, j) += cplx{s.Q[static_cast<std::size_t>(j)] * psi, 0.0};
