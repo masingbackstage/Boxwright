@@ -69,8 +69,7 @@ struct DriverRadiation {
     bool interior = false;                       // mic inside this driver's front waveguide
     std::vector<std::vector<cplx>> apertureMic;  // [m][k] mic output per unit aperture modal velocity
     std::vector<cplx> diffractionMic;            // [k] mic output per unit aperture volume velocity
-    std::vector<radiation::FieldPoint> localPoints;  // interior case: points in local speaker frame
-    std::vector<double> localWeights;
+    std::vector<cplx> interiorOp;                // interior case: [k·M + n] mic output per unit modal velocity
     double minDelay = 1e9;
 };
 
@@ -87,7 +86,7 @@ struct RearRadiation {
 // grid only, so cavity, mic, amp and wiring changes never repeat it (MODEL §12.1: L1 layer).
 // Worker threads for the per-bin modal reduction (ARCHITECTURE §4.2: a small fixed pool, bins partitioned).
 constexpr unsigned kReductionThreads = 4;
-constexpr bool kReuseEvenBins = false;
+constexpr bool kReuseEvenBins = true;
 
 struct ModalReduction {
     int nfft = 0, M = 0, Nap = 0;
@@ -164,9 +163,8 @@ std::shared_ptr<ModalReduction> buildReduction(const waveguide::FrontPath& fp, c
     if (keepA) { R->aPhi.assign(K * R->M, {}); R->aQ.assign(K * R->M, {}); }
     R->ok.assign(K, 0);
     std::size_t step = 1;
-    // Reuse is exact only when the front path's value at a frequency does not depend on the grid it was bound to
-    // (absolute waveguide anchors, MODEL §4.2). Until FrontPath guarantees that, it stays off so the output does
-    // not depend on cache history (MODEL §11.5).
+    // Reuse is exact because the front path's value at a frequency does not depend on the grid it is bound to
+    // (absolute waveguide anchors, MODEL §4.2): bin 2j of the doubled grid has bit-identical frequency and inputs.
     if (kReuseEvenBins && prev && prev->nfft * 2 == R->nfft && prev->M == R->M && prev->Nap == R->Nap && (prev->keepA || !keepA)) {
         const int M = R->M, Nap = R->Nap;
         for (std::size_t j = 0; 2 * j < K; ++j) {
@@ -211,6 +209,7 @@ struct IrEngine::Impl {
     CacheSlot<std::vector<cplx>> rearZ;  // Z^rear on the grid, [k·Nd² + i·Nd + j] (L2 × grid)
     CacheSlot<std::vector<std::shared_ptr<ModalReduction>>> red;  // per driver (shared between equal front paths)
     uint64_t redBaseKey = 0;
+    int frontsBoundNfft = 0;  // grid the cached FrontPaths are currently bound to
     CacheSlot<std::vector<DriverRadiation>> rad;
     CacheSlot<RearRadiation> rear;
     std::vector<cplx> lastH, lastZin;
@@ -331,22 +330,33 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         // ---------------- L1: front paths ----------------
         const uint64_t l1Base = hashDoubles({fs}, hMount ^ (hSpeaker * 3) ^ (hEnv * 5) ^ (hModel * 11) ^ (hCab * 23));
         {
-            const uint64_t key = hashDoubles({static_cast<double>(nfft)}, l1Base);
-            if (!impl_->fronts.value || impl_->fronts.key != key) {
+            // Anchors are absolute in frequency (MODEL §4.2), so one solve serves every grid of the aliasing loop and
+            // every IR length; only the cheap re-interpolation (bindGrid) follows the grid.
+            if (!impl_->fronts.value || impl_->fronts.key != l1Base) {
                 auto v = std::make_shared<std::vector<std::shared_ptr<waveguide::FrontPath>>>();
                 waveguide::WaveguideOptions wo;
                 wo.sections = cfg.model.waveguideSections;
                 wo.maxModes = cfg.model.waveguideMaxModes;
-                wo.decimation = cfg.model.waveguideDecimation;
                 // Drivers with the same effective mounting share one FrontPath (identical geometry).
                 std::shared_ptr<waveguide::FrontPath> byMount[2];
                 for (int i = 0; i < Nd; ++i) {
                     const int mi = effectiveMounting(cfg, i) == Mounting::RearLoaded ? 1 : 0;
-                    if (!byMount[mi]) byMount[mi] = std::make_shared<waveguide::FrontPath>(cfg, i, modes, grid, air, wo);
+                    if (!byMount[mi])
+                        byMount[mi] = std::make_shared<waveguide::FrontPath>(cfg, i, modes, fs, fs / 2.0, air, wo);
                     v->push_back(byMount[mi]);
                 }
                 impl_->fronts.value = v;
-                impl_->fronts.key = key;
+                impl_->fronts.key = l1Base;
+                impl_->frontsBoundNfft = 0;
+            }
+            if (impl_->frontsBoundNfft != nfft) {
+                const auto& fv = *impl_->fronts.value;
+                for (int i = 0; i < Nd; ++i) {
+                    bool seen = false;
+                    for (int j = 0; j < i; ++j) seen = seen || fv[j] == fv[i];
+                    if (!seen) fv[i]->bindGrid(grid);
+                }
+                impl_->frontsBoundNfft = nfft;
             }
         }
         const auto& fronts = *impl_->fronts.value;
@@ -383,15 +393,39 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     const double rr = std::hypot(rel.x, rel.y);
                     dr.interior = pose.position.z < centre.z && rr < gi.apertureRadius;
                     if (dr.interior) {
+                        // Interior field (MODEL §4.2 item 3): diaphragm quadrature and pattern combined into one
+                        // modal operator per bin; the local frame shares the cabinet axes (z offset only).
+                        std::vector<Vec3> lp;
+                        std::vector<double> lw;
                         for (const auto& qp : quad) {
-                            radiation::FieldPoint lp;
-                            lp.position = Vec3{qp.position.x - centre.x, qp.position.y - centre.y,
-                                               qp.position.z + gi.baffleFrontZ};
-                            lp.axis = pose.axis;
-                            dr.localPoints.push_back(lp);
-                            dr.localWeights.push_back(qp.weight);
+                            lp.push_back(Vec3{qp.position.x - centre.x, qp.position.y - centre.y,
+                                              qp.position.z + gi.baffleFrontZ});
+                            lw.push_back(qp.weight);
                         }
-                        dr.minDelay = 0.0;
+                        const auto outside = fronts[i]->interiorMicOperator(lp, lw, pose.axis, alpha, dr.interiorOp);
+                        if (!outside.empty())
+                            result.diag.warnings.push_back(std::to_string(outside.size()) +
+                                                           " capsule quadrature points lie outside the waveguide and were "
+                                                           "left out of the interior field");
+                        // Onset lower bound (MODEL §11.3): no sound reaches a capsule point before the shortest
+                        // straight path from the moving/radiating floor of the stair-case. Every section floor at
+                        // z = sectionZ0[s] (annulus between the neighbouring radii; the first section is a disk)
+                        // is a candidate; including the rigid steps only lowers the bound, which keeps it safe.
+                        {
+                            const auto& z0 = gi.sectionZ0;
+                            const auto& rs = gi.sectionRadius;
+                            double dmin = 1e9;
+                            for (const auto& q : lp) {
+                                const double rq = std::hypot(q.x, q.y);
+                                for (std::size_t s = 0; s < z0.size() && s < rs.size(); ++s) {
+                                    const double rIn = s == 0 ? 0.0 : std::min(rs[s - 1], rs[s]);
+                                    const double rOut = s == 0 ? rs[0] : std::max(rs[s - 1], rs[s]);
+                                    const double dr_ = rq < rIn ? rIn - rq : (rq > rOut ? rq - rOut : 0.0);
+                                    dmin = std::min(dmin, std::hypot(q.z - z0[s], dr_));
+                                }
+                            }
+                            dr.minDelay = dmin < 1e8 ? dmin / air.c : 0.0;
+                        }
                         continue;
                     }
                     radiation::PlanarAperture ap;
@@ -506,7 +540,6 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         std::vector<cplx> Zac(Nd * Nd), Mmat, Zdrv(Nd * Nd), tmp;
         std::vector<cplx> alphaV(Nd), alphaPV(Nd), bV(Nd), cV(Nd);
         std::vector<cplx> Q(Nd), Prs(Nd), Urear(Nd), Upatch, Ze(Nd);
-        std::vector<cplx> pint, gint;
 
         // Rear impedance on this grid (depends on the cavity layer and the grid only).
         {
@@ -609,16 +642,9 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 if (dr.interior) {
                     std::vector<cplx> a(M);
                     for (int n = 0; n < M; ++n) a[n] = BlI * R.aPhi[k * M + n] - Prs[i] * R.aQ[k * M + n];
-                    for (std::size_t qi = 0; qi < dr.localPoints.size(); ++qi) {
-                        if (!fronts[i]->interiorField(k, dr.localPoints[qi].position, dr.localPoints[qi].axis, pint, gint))
-                            continue;
-                        cplx ps{}, gs{};
-                        for (int n = 0; n < M; ++n) {
-                            ps += pint[n] * a[n];
-                            gs += gint[n] * a[n];
-                        }
-                        h += dr.localWeights[qi] * mic::combine(cfg.mic.model, ps, gs);
-                    }
+                    cplx hm{};
+                    for (int n = 0; n < M; ++n) hm += dr.interiorOp[k * M + n] * a[n];
+                    h += hm;
                     continue;
                 }
                 const int Nap = R.Nap;

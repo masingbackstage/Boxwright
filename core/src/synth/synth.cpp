@@ -182,9 +182,11 @@ SynthResult synthesize(const std::vector<cplx>& H, int nfft, const SynthOptions&
     if (opt.trimBulkDelay) {
         const double guard =
             opt.trimGuardSamples < 0.0 ? kTrimGuardAt48k * fs / kReferenceRate : opt.trimGuardSamples;
-        const double tau = std::max(0.0, opt.bulkDelaySeconds - guard / fs);
+        // τ may be negative (t0 < G/fs): the IR is then delayed so the onset still lands G samples in, which
+        // keeps the precursor guard ahead of the onset instead of wrapping it to the end (MODEL §11.3).
+        const double tau = opt.bulkDelaySeconds - guard / fs;
         res.trimSeconds = tau;
-        if (tau > 0.0) {
+        if (tau != 0.0) {
             for (std::size_t k = 1; k < nyq; ++k) {
                 const double phase = kTwoPi * (static_cast<double>(k) * fs / nfft) * tau;
                 S[k] *= cplx(std::cos(phase), std::sin(phase));

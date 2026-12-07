@@ -26,7 +26,7 @@ struct SynthResult {
     double tailResidualDb = -300;   // energy in h_long[nfft/2, nfft) re total, dB (MODEL §11.4)
     double truncatedEnergyDb = -300;// energy beyond irLength re total, dB
     double appliedGain = 1.0;       // the scalar actually applied
-    double trimSeconds = 0.0;       // τ actually removed
+    double trimSeconds = 0.0;       // τ actually removed (negative: delay added so the onset lands at G)
     bool aliasingOk = true;         // tailResidualDb < threshold
 };
 
