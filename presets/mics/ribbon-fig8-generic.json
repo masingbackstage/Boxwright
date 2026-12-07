@@ -1,0 +1,12 @@
+{
+  "capsuleRadius": 0.012,
+  "generic": true,
+  "highCornerHz": 12000.0,
+  "id": "ribbon-fig8-generic",
+  "lowCornerHz": 20.0,
+  "name": "Ribbon figure-8, generic",
+  "pattern": 0.0,
+  "resonanceGainDb": 2.0,
+  "resonanceHz": 30.0,
+  "resonanceQ": 0.7
+}

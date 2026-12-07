@@ -16,6 +16,9 @@ struct SynthOptions {
     double bulkDelaySeconds = 0.0;  // t_0: shortest physical path / c
     NormMode normalization = NormMode::None;
     double referenceGain = 0.01;    // K_ref for NormMode::None
+    // Onset guard G in samples at sampleRate (MODEL §11.3). Negative → 16·sampleRate/48000.
+    // Added as a defaulted trailing field so existing aggregate initializers keep compiling.
+    double trimGuardSamples = -1.0;
 };
 
 struct SynthResult {

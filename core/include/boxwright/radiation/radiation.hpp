@@ -39,6 +39,16 @@ public:
     DelayHistogram(const FrequencyGrid& grid, double minDelay, double maxDelay);
     void add(double delaySeconds, double weight);
     void spectrum(std::vector<cplx>& out) const;  // size grid.numBins()
+    // Additive to the original interface: adds one impulse at `delaySeconds` to every histogram in `set`,
+    // histogram i receiving weights[i]. The fractional-delay kernel is evaluated once for the whole set,
+    // which keeps many-profile Rayleigh sums affordable (MODEL §8.1). All histograms in a set must share
+    // grid and delay span (checked).
+    static void addToSet(std::vector<DelayHistogram>& set, double delaySeconds,
+                         const std::vector<double>& weights);
+    // Additive: this += w · src (same grid and delay span), and reset to zero. Used to deposit a ring of patches
+    // once into geometric histograms and then scale them into every radial profile (MODEL §8.1).
+    void addScaled(const DelayHistogram& src, double w);
+    void clear();
 private:
     FrequencyGrid grid_;
     double internalRate_ = 0, t0_ = 0;
@@ -78,6 +88,19 @@ struct ApertureSpectra {
 };
 ApertureSpectra radiateAperture(const PlanarAperture& ap, const FieldPoint& fp, const FrequencyGrid& grid,
                                 const Air& air, const RayleighOptions& opt = {});
+
+// Microphone-output transfer of an aperture, summed over weighted field points (the diaphragm quadrature of
+// mic::diaphragmQuadrature, all sharing one capsule axis or not) and combined with the first-order pattern α:
+//   output[m][k] = Σ_q w_q [α·pressure_q[m][k] + (1−α)·gradient_q[m][k]]   (MODEL §8.2, §10)
+// Identical to calling radiateAperture per point and combining, but uses two histograms per profile for all
+// points together (the histogram is linear), i.e. 2·N_profiles FFTs instead of 3·N_profiles·N_points.
+struct MicApertureSpectra {
+    std::vector<std::vector<cplx>> output;  // [profile][bin]
+    double minDelay = 0;                    // over all points, s
+};
+MicApertureSpectra radiateApertureToMic(const PlanarAperture& ap, const std::vector<FieldPoint>& points,
+                                        const std::vector<double>& pointWeights, double alpha,
+                                        const FrequencyGrid& grid, const Air& air, const RayleighOptions& opt = {});
 
 // Point source of unit volume velocity at `source`. `solidAngleFactor` = 2 for a source in a rigid
 // baffle (half-space, p = jωρ e^{-jkR}/(2πR)), 1 for free space (p = jωρ e^{-jkR}/(4πR)).

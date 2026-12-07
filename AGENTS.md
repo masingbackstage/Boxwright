@@ -15,7 +15,7 @@ You are implementing one bounded module of Boxwright, a physics-based guitar-cab
 - **Determinism:** no `-ffast-math`, no threading inside your module, no unordered containers in numeric paths, no `rand()` (use fixed seeds if ever needed).
 - **Only touch the files you own** (listed in your task) plus new test files in `core/tests/<module>/`. Don't edit other modules, the top-level CMake files, or CI.
 - Code style: C++20, `namespace bw::<module>`, `#pragma once`, comments explain *why* and cite `MODEL §x.y`. No exceptions in per-frequency inner loops.
-- Tests use Catch2 v3 (`#include <catch2/catch_test_macros.hpp>`), tagged with the module name, e.g. `[cavity]`. Validation tests from MODEL §16 are tagged `[validation][testN]`.
+- Tests use Catch2 v3 (`#include <catch2/catch_test_macros.hpp>`). **Test names and tags must be pure ASCII** (ctest passes them on the Windows command line, where ω, ρ, ², § … are mangled and the test then matches nothing). Tag tests with the module name, e.g. `[cavity]`. Validation tests from MODEL §16 are tagged `[validation][testN]`.
 
 ## Build & test
 

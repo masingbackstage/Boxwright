@@ -1,0 +1,125 @@
+#pragma once
+// Private state of CavityModel (MODEL.md §5). Shared by the cavity .cpp files only; not installed.
+#include <cstddef>
+#include <vector>
+
+#include "boxwright/cavity/cavity.hpp"
+#include "boxwright/cavity/detail.hpp"
+#include "boxwright/math/types.hpp"
+#include "boxwright/physics/air.hpp"
+#include "boxwright/physics/constants.hpp"
+
+namespace bw::cavity {
+
+// Empirical constants of this module. They sit here rather than in physics/constants.hpp because that
+// file is owned by another module; every value cites its source.
+namespace tuning {
+// Model constants live in physics/constants.hpp (MODEL §5.2–§5.4); aliased here for the cavity code.
+inline constexpr double kFillRelaxationHz = constants::kFillRelaxationHz;
+inline constexpr double kNominalLiningHz = constants::kNominalLiningHz;
+inline constexpr double kSwitchMinHz = constants::kCavitySwitchMinHz;
+inline constexpr double kSwitchMaxHz = constants::kCavitySwitchMaxHz;
+inline constexpr double kSwitchModeCount = constants::kCavitySwitchModeCount;
+inline constexpr double kTruncationFactor = constants::kCavityTruncationFactor;
+// Lowest ω used by rearImpedance (rad/s): numerical guard, the lumped compliance 1/(jωC) is singular at DC.
+inline constexpr double kMinOmega = kTwoPi * 0.01;
+} // namespace tuning
+
+// Analytic rigid-wall mode index (MODEL §5.2). Frequencies are f = (c/2)·√((nx/Lx)²+(ny/Ly)²+(nz/Lz)²).
+struct ModeIndex {
+    int nx = 0, ny = 0, nz = 0;
+    double frequency = 0.0;  // Hz
+};
+
+// All modes with frequency < fMax, sorted by (frequency, nx, ny, nz); (0,0,0) first. Deterministic.
+std::vector<ModeIndex> enumerateModes(double Lx, double Ly, double Lz, double c, double fMax);
+
+struct CavityModel::Impl {
+    Air air;
+    CavityOptions opt;
+    InternalGeometry geo;
+
+    int nDrv = 0;        // driver rear faces
+    int nPatch = 0;      // opening patches (0 for a closed box)
+    int nPort = 0;       // nDrv + nPatch; drivers come first in every port-indexed array
+
+    // Driver rear faces (MODEL §5.1): disk radius a = √(Sd/π), centres in the internal frame.
+    double drvA = 0.0;
+    std::vector<double> drvX, drvY;     // m
+    std::vector<double> drvDist;        // nDrv×nDrv, centre distances, m
+    std::vector<bool> frontLoaded;      // effective mounting is FrontLoaded (MODEL §4.3)
+    double ductLength = 0.0;            // t_b, m
+    double ductRadius = 0.0;            // a_cut, m
+
+    // Frequencies (Hz). Above fBlend·√2 the diffuse load (§5.4) is used; below fBlend/√2 the modal (or
+    // port) model; in between the two are blended in log f.
+    double fSwitch = 0.0;
+    double fOpen = 0.0;                 // c/(4·max patch dimension); +∞ for a closed box
+    double fBlend = 0.0;                // min(fSwitch, fOpen) with openings, fSwitch otherwise
+
+    // Losses (MODEL §5.3). Lining is uniform over every wall with fraction `coverage`.
+    bool lined = false;
+    double liningD = 0.0, sigma = 0.0, coverage = 0.0;
+    double openArea = 0.0;              // m², clamped to the internal back face; 0 for a closed box
+    double fillPhi = 0.0;               // φ_f, fraction of V_net filled with fibre (MODEL §5.3)
+
+    // Retained modes, sorted; index 0 is (0,0,0). Arrays are indexed by mode.
+    std::vector<ModeInfo> modeInfo;
+    std::vector<double> omegaN;         // ω_n, rad/s
+    std::vector<double> lambdaN;        // Λ_n (MODEL §5.2)
+    int nModes1 = 0;                    // number of non-zero retained modes (size of pairData rows)
+
+    // Mode products for every port pair a ≤ b and non-zero mode n:
+    //   pairData[tri(a,b)·nModes1 + (n−1)] = ψ̄_{n,a}·ψ̄_{n,b} / Λ_n      (MODEL §5.2, §5.5)
+    std::vector<double> pairData;
+
+    // Truncation residual mass M_res (MODEL §5.2), nDrv×nDrv, kg/m⁴ (Pa·s²/m³).
+    std::vector<double> resMass;
+
+    // Opening patches (MODEL §5.5), internal-frame centres on the back face z' = Lz.
+    std::vector<OpeningPatch> patches;  // cabinet frame, for the UI
+    std::vector<double> patchX, patchY; // internal frame, m
+    double patchW = 0.0, patchH = 0.0;  // patch size, m
+    // Half-open back: the opening is cut through the back panel, so each patch is a short neck of length
+    // t_back between the cavity and the outside (MODEL §5.5). Lumped plane-wave mass ρ·t_back/S_patch, valid
+    // while k·t_back ≪ 1 (12 mm → 4.5 kHz for kL = 1, above f_open for any practical patch size). Viscous
+    // losses in the neck are neglected (they matter only for sub-millimetre slots). 0 for a fully open back.
+    double neckLength = 0.0;            // m
+    std::vector<double> patchDist;      // nPatch×nPatch centre distances, m
+
+    // Index of the unordered port pair {a, b} in the triangular pair arrays.
+    std::size_t tri(int a, int b) const;
+
+    // Lining-dependent wall absorption (MODEL §5.3, §5.4): Re β for the modal damping at frequency f_eval,
+    // and the random-incidence absorption α_w of a non-opening wall at frequency f (§5.4).
+    double reBeta(double fEval) const;
+    double wallAlpha(double f) const;
+
+    // Modal damping δ_n of one mode at its rigid-wall frequency (MODEL §5.3); (0,0,0) evaluates the
+    // lining at the nominal frequency instead.
+    double decay(int nx, int ny, int nz, double frequency) const;
+
+    // Blend weight t ∈ [0,1]: 0 = modal/port model, 1 = diffuse load (MODEL §5.4), log-linear in f.
+    double blendWeight(double f) const;
+
+    // Port-indexed admittance-free matrix G (NP×NP, row-major): modal Green's function with the n = 0 term
+    // on the net volume and the driver truncation residual (MODEL §5.2, §5.5). Symmetric by construction.
+    void portMatrix(double omega, std::vector<cplx>& G) const;
+
+    // Patch transfer X = (G_pp + Z_rad)⁻¹ G_pd (nPatch×nDrv): outward patch volume velocity per unit
+    // driver volume velocity (MODEL §5.5). `G` is the port matrix from portMatrix at the same ω.
+    // Returns false if the patch system is singular.
+    bool patchTransfer(double omega, const std::vector<cplx>& G, std::vector<cplx>& X) const;
+
+    // Driver cavity impedance matrix (nDrv×nDrv) of the modal or port model, before any duct.
+    void modalCavity(double omega, std::vector<cplx>& Z) const;
+
+    // Diffuse-field rear load (MODEL §5.4) for the drivers, including the duct mass for front-loaded ones.
+    void diffuseDrivers(double omega, std::vector<cplx>& Z) const;
+
+    // Transforms the cavity impedance seen at the inner baffle face into the impedance at the cone rear
+    // faces through the front-loaded duct two-ports (MODEL §4.3). In place.
+    void applyDucts(double omega, std::vector<cplx>& Z) const;
+};
+
+} // namespace bw::cavity
