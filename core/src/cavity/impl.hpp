@@ -84,6 +84,11 @@ struct CavityModel::Impl {
     std::vector<OpeningPatch> patches;  // cabinet frame, for the UI
     std::vector<double> patchX, patchY; // internal frame, m
     double patchW = 0.0, patchH = 0.0;  // patch size, m
+    // Half-open back: the opening is cut through the back panel, so each patch is a short neck of length
+    // t_back between the cavity and the outside (MODEL §5.5). Lumped plane-wave mass ρ·t_back/S_patch, valid
+    // while k·t_back ≪ 1 (12 mm → 4.5 kHz for kL = 1, above f_open for any practical patch size). Viscous
+    // losses in the neck are neglected (they matter only for sub-millimetre slots). 0 for a fully open back.
+    double neckLength = 0.0;            // m
     std::vector<double> patchDist;      // nPatch×nPatch centre distances, m
 
     // Index of the unordered port pair {a, b} in the triangular pair arrays.

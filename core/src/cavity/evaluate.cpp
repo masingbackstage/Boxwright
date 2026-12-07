@@ -13,7 +13,7 @@
 namespace bw::cavity {
 
 void CavityModel::Impl::portMatrix(double omega, std::vector<cplx>& G) const {
-    const int NP = nPort, N = nDrv, M1 = nModes1;
+    const int NP = nPort, M1 = nModes1;
     G.assign(static_cast<std::size_t>(NP) * NP, cplx{});
 
     // Mode weights w_n = jω / (ω_n² − ω² + 2jδ_nω), MODEL §5.2 (e^{jωt}).
@@ -48,11 +48,11 @@ void CavityModel::Impl::portMatrix(double omega, std::vector<cplx>& G) const {
         }
     }
 
-    // Truncation residual (MODEL §5.2): Z_res = jω M_res on the driver block.
+    // Truncation residual (MODEL §5.2): Z_res = jω M_res for port pairs on the same wall.
     if (opt.enableResidual) {
-        for (int i = 0; i < N; ++i)
-            for (int j = 0; j < N; ++j)
-                G[static_cast<std::size_t>(i) * NP + j] += kJ * omega * resMass[static_cast<std::size_t>(i) * N + j];
+        for (int i = 0; i < NP; ++i)
+            for (int j = 0; j < NP; ++j)
+                G[static_cast<std::size_t>(i) * NP + j] += kJ * omega * resMass[static_cast<std::size_t>(i) * NP + j];
     }
 }
 
@@ -61,7 +61,8 @@ bool CavityModel::Impl::patchTransfer(double omega, const std::vector<cplx>& G, 
     const double k = omega / air.c;
     // Self radiation of a patch: baffled piston of equal area (MODEL §5.5); mutual: jωρe^{−jkd}/(2πd).
     // Both are documented approximations for the back plane (see the report).
-    const cplx self = radiation::baffledRectImpedance(k, patchW, patchH, air);
+    const cplx self = radiation::baffledRectImpedance(k, patchW, patchH, air) +
+                      kJ * omega * air.rho * neckLength / (patchW * patchH);
     std::vector<cplx> A(static_cast<std::size_t>(P) * P), B(static_cast<std::size_t>(P) * N);
     for (int p = 0; p < P; ++p) {
         for (int q = 0; q < P; ++q) {

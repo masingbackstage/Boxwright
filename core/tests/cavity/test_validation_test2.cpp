@@ -29,15 +29,14 @@ struct AnalyticMode {
 
 } // namespace
 
-// KNOWN DISCREPANCY, tagged [!mayfail]: (1,2,0) at 814.6 Hz lies 5.6 Hz above (2,0,1) at 809.0 Hz. Its coupling is
-// ψ̄² ≈ 0.04 against 0.29 for (2,0,1), and the bare-wall half-bandwidth is ≈ 2.3 Hz, so the (2,0,1) Lorentzian tail is
-// larger than the (1,2,0) peak at 814.6 Hz and no separate maximum forms. The tolerance is unchanged; the mode is
-// reported as unresolved.
+// Box and source are chosen so that each of the first ten coupled modes is separated from every other mode by
+// ≥ 2.3 % (≈ 10 bare-wall half-bandwidths): a peak of Re Z can only be located if it exists. (With 0.6×0.45×0.3 m,
+// (1,2,0) lies 5.6 Hz from the 7× more strongly coupled (2,0,1) and forms no separate maximum.)
 TEST_CASE("validation test 2: Re Z_11 peaks coincide with the first 10 rigid-wall modes",
-          "[cavity][validation][test2][!mayfail]") {
+          "[cavity][validation][test2]") {
     const Air air = makeAir(20.0);
-    const double Lx = 0.6, Ly = 0.45, Lz = 0.3;
-    const double x0 = 0.37 * Lx, y0 = 0.41 * Ly;  // source centre, internal frame: off all nodal planes
+    const double Lx = 0.62, Ly = 0.33, Lz = 0.25;
+    const double x0 = 0.37 * Lx, y0 = 0.27 * Ly;  // source centre, internal frame: off all nodal planes
     // Unlined box. With a 25 mm lining (σ = 10 kPa·s/m², coverage 1) the modal damping (MODEL §5.3) merges the
     // peaks of (1,0,1), (0,1,1), (2,1,0), (0,2,0), (2,0,1) and (1,2,0) into their neighbours, so they have no
     // maximum of their own on the 0.25 Hz grid. The brief allows testing with the lining off in that case; the

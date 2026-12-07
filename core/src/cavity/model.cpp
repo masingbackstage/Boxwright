@@ -70,6 +70,7 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
     if (cab.backType != BackType::Closed) {
         double x1 = 0.0, x2 = g.Lx, y1 = 0.0, y2 = g.Ly;  // fully open back: whole internal back face
         if (cab.backType == BackType::HalfOpen) {
+            s.neckLength = std::max(0.0, cab.backThickness);
             // Rectangle centred at (W/2, openingCenterY), converted to the internal frame.
             const double xc = 0.5 * g.Lx;
             const double yc = cab.openingCenterY - cab.wallThickness;
@@ -174,25 +175,34 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
         }
     }
 
-    // Truncation residual mass M_res (MODEL §5.2), driver block only. The patch self-mass is already in the
-    // baffled-rectangle radiation impedance, so ports get no residual (documented in the report).
-    s.resMass.assign(static_cast<std::size_t>(N) * N, 0.0);
+    // Truncation residual mass M_res (MODEL §5.2) for every port pair on the SAME wall: the modes above f_trunc
+    // add, at low frequency, the local near-field (half-space) mass of each port minus the part the kept modes
+    // already represent. Drivers (baffle) and opening patches (back panel) both get it: the patch's outside
+    // radiation impedance (§5.5) does not contain the cavity-side near field. Self term: low-frequency mass of a
+    // baffled piston 8ρ/(3π²a), with the equal-area radius for a rectangular patch; mutual: ρ/(2πd). Pairs on
+    // opposite walls (driver–patch, separated by L_z) converge in the kept modal sum and get none.
+    const int NPt = s.nPort;
+    s.resMass.assign(static_cast<std::size_t>(NPt) * NPt, 0.0);
     const double kV = rc2 / g.Vbox;  // ρc²/V with the modal volume V = V_box
-    for (int i = 0; i < N; ++i) {
-        for (int j = i; j < N; ++j) {
+    const double patchA = s.nPatch > 0 ? std::sqrt(s.patchW * s.patchH / kPi) : 0.0;
+    for (int i = 0; i < NPt; ++i) {
+        for (int j = i; j < NPt; ++j) {
+            const bool di = i < N, dj = j < N;
+            if (di != dj) continue;  // opposite walls
             const std::size_t t = s.tri(i, j);
             double S = 0.0;  // (ρc²/V) Σ_{n≠0 kept} ψ̄_i ψ̄_j / (Λ_n ω_n²)
             for (int n = 1; n < M; ++n) S += s.pairData[t * s.nModes1 + (n - 1)] / (s.omegaN[n] * s.omegaN[n]);
             S *= kV;
             double mres = 0.0;
             if (i == j) {
-                mres = std::max(0.0, 8.0 * rho / (3.0 * kPi * kPi * s.drvA) - S);
+                mres = std::max(0.0, 8.0 * rho / (3.0 * kPi * kPi * (di ? s.drvA : patchA)) - S);
             } else {
-                const double d = s.drvDist[static_cast<std::size_t>(i) * N + j];
+                const double d = di ? s.drvDist[static_cast<std::size_t>(i) * N + j]
+                                    : s.patchDist[static_cast<std::size_t>(i - N) * s.nPatch + (j - N)];
                 if (d > 0.0) mres = std::max(0.0, rho / (2.0 * kPi * d) - S);
             }
-            s.resMass[static_cast<std::size_t>(i) * N + j] = mres;
-            s.resMass[static_cast<std::size_t>(j) * N + i] = mres;
+            s.resMass[static_cast<std::size_t>(i) * NPt + j] = mres;
+            s.resMass[static_cast<std::size_t>(j) * NPt + i] = mres;
         }
     }
 
