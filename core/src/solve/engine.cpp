@@ -316,7 +316,8 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
     for (int n = 1; n < M; ++n) result.diag.coneModesHz.push_back(modes.omega[n] / kTwoPi);
 
     // ---------------- L2: cavity ----------------
-    const uint64_t cavKey = hCab ^ (hMount * 7) ^ (hSpeaker * 13) ^ (hEnv * 17) ^ (hModel * 19);
+    // The continuum's upper limit Ω_max = 2π·fs (MODEL §5.4) makes the cavity layer depend on the rate.
+    const uint64_t cavKey = hashDoubles({spec.sampleRate}, hCab ^ (hMount * 7) ^ (hSpeaker * 13) ^ (hEnv * 17) ^ (hModel * 19));
     {
         const uint64_t key = cavKey;
         if (!impl_->cav.value || impl_->cav.key != key) {
@@ -326,6 +327,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             co.patchesX = cfg.model.openingPatchesX;
             co.patchesY = cfg.model.openingPatchesY;
             co.enableModes = cfg.model.enableCavityModes;
+            co.sampleRateHz = spec.sampleRate;
             impl_->cav.value = std::make_shared<cavity::CavityModel>(cfg, air, co);
             impl_->cav.key = key;
         }

@@ -7,6 +7,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <map>
+#include <vector>
 
 namespace bw::radiation {
 
@@ -29,16 +32,19 @@ static double besselJn(int n, double x) {
 double besselJ0(double x) { return besselJn(0, x); }
 double besselJ1(double x) { return besselJn(1, x); }
 
-// H_1(x) = (2x/π) ∫_0^{π/2} cos²θ sin(x sinθ) dθ  (A&S 12.1.7 with t = sinθ).
-// Analytic but non-periodic integrand → Gauss–Legendre with ≥ 1.2|x| + 48 nodes.
-double struveH1(double x) {
-    if (x == 0.0) return 0.0;
-    // Gauss–Legendre nodes computed by Newton iteration (deterministic, cached per order).
-    const int n = std::max(48, static_cast<int>(1.2 * std::abs(x)) + 48);
-    double s = 0.0;
-    const double a = 0.0, b = kPi / 2.0;
-    const double half = 0.5 * (b - a), mid = 0.5 * (b + a);
+namespace {
+
+// Gauss–Legendre nodes and weights on [−1, 1] for order n: the non-negative half (z_i, w_i), i = 1 … ⌈n/2⌉,
+// by Newton iteration on P_n. Deterministic: the same n always gives the same bits.
+struct GaussLegendreHalf {
+    std::vector<double> z, w;
+};
+
+GaussLegendreHalf gaussLegendreHalf(int n) {
+    GaussLegendreHalf g;
     const int m = (n + 1) / 2;
+    g.z.resize(static_cast<std::size_t>(m));
+    g.w.resize(static_cast<std::size_t>(m));
     for (int i = 1; i <= m; ++i) {
         double z = std::cos(kPi * (i - 0.25) / (n + 0.5));
         double pp = 0.0;
@@ -54,7 +60,36 @@ double struveH1(double x) {
             z = z1 - p1 / pp;
             if (std::abs(z - z1) < 1e-15) break;
         }
-        const double w = 2.0 / ((1.0 - z * z) * pp * pp);
+        g.z[static_cast<std::size_t>(i - 1)] = z;
+        g.w[static_cast<std::size_t>(i - 1)] = 2.0 / ((1.0 - z * z) * pp * pp);
+    }
+    return g;
+}
+
+// Cached per order. The cache is per thread (the engine evaluates bins on a small worker pool), so no locking is
+// needed and every thread computes bit-identical nodes for a given n. An ordered map keeps iteration deterministic.
+const GaussLegendreHalf& cachedGaussLegendreHalf(int n) {
+    thread_local std::map<int, GaussLegendreHalf> cache;
+    auto it = cache.find(n);
+    if (it == cache.end()) it = cache.emplace(n, gaussLegendreHalf(n)).first;
+    return it->second;
+}
+
+} // namespace
+
+// H_1(x) = (2x/π) ∫_0^{π/2} cos²θ sin(x sinθ) dθ  (A&S 12.1.7 with t = sinθ).
+// Analytic but non-periodic integrand → Gauss–Legendre with ≥ 1.2|x| + 48 nodes.
+double struveH1(double x) {
+    if (x == 0.0) return 0.0;
+    const int n = std::max(48, static_cast<int>(1.2 * std::abs(x)) + 48);
+    const GaussLegendreHalf& g = cachedGaussLegendreHalf(n);
+    double s = 0.0;
+    const double a = 0.0, b = kPi / 2.0;
+    const double half = 0.5 * (b - a), mid = 0.5 * (b + a);
+    const int m = (n + 1) / 2;
+    for (int i = 1; i <= m; ++i) {
+        const double z = g.z[static_cast<std::size_t>(i - 1)];
+        const double w = g.w[static_cast<std::size_t>(i - 1)];
         for (int sgn = -1; sgn <= 1; sgn += 2) {
             if (sgn == 1 && 2 * i - 1 == n) break;  // middle node counted once
             const double th = mid + sgn * half * z;
