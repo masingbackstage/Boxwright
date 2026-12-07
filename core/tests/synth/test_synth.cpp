@@ -148,7 +148,7 @@ Converged synthesizeConverged(const Resonator& r, double fs, int irLength) {
 
 } // namespace
 
-TEST_CASE("FFT size rules: initial is pow2 >= 4N, max is pow2 >= 16N (MODEL §11.1, §11.4)", "[synth]") {
+TEST_CASE("FFT size rules: initial is pow2 >= 4N, max is pow2 >= 16N (MODEL sec. 11.1, sec. 11.4)", "[synth]") {
     CHECK(initialFftSize(1024) == 4096);
     CHECK(initialFftSize(2048) == 8192);
     CHECK(initialFftSize(1500) == 8192);  // 4·1500 = 6000 rounds up to 8192

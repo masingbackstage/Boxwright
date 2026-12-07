@@ -42,7 +42,7 @@ double bruteDiskMean(int nx, int ny, double Lx, double Ly, double x0, double y0,
 
 } // namespace
 
-TEST_CASE("n=0 only, lossless: Z_00 = 1/(jωC) with C = V_net/(ρc²)", "[cavity][test1a]") {
+TEST_CASE("n=0 only, lossless: Z_00 = 1/(jwC) with C = V_net/(rhoc^2)", "[cavity][test1a]") {
     const Air air = makeAir(20.0);
     // Internal box 0.6 × 0.45 × 0.3 m, one driver at a generic position.
     const CabinetConfig c = makeCabinet(0.6, 0.45, 0.3, BackType::Closed, {{0.222, 0.1845}});

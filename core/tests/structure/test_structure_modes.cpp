@@ -50,7 +50,7 @@ void printWarnings(const bws::StructuralModes& m) {
 
 } // namespace
 
-TEST_CASE("generic: mode 0 is the suspension mode at 1/(2π sqrt(M_md C_ms)) within 2 %", "[structure][generic]") {
+TEST_CASE("generic: mode 0 is the suspension mode at 1/(2pi sqrt(M_md C_ms)) within 2 %", "[structure][generic]") {
     const bw::SpeakerPreset sp;
     const double Mmd = diaphragmMass(sp);
     const bws::StructuralModes m = bws::computeModes(sp, Mmd, bws::StructureOptions{});
@@ -83,7 +83,7 @@ TEST_CASE("generic: volume displacement of mode 0 matches S_d within 5 %", "[str
     REQUIRE(std::abs(ratio - 1.0) < 0.05);
 }
 
-TEST_CASE("generic: breakup modes are printed and the first cone-dominated one lies in 0.5–6 kHz", "[structure][generic]") {
+TEST_CASE("generic: breakup modes are printed and the first cone-dominated one lies in 0.5-6 kHz", "[structure][generic]") {
     const bw::SpeakerPreset sp;
     const bws::StructuralModes m = bws::computeModes(sp, diaphragmMass(sp), bws::StructureOptions{});
     REQUIRE(m.omega.size() >= 2);

@@ -103,7 +103,7 @@ double constraintResidual(const Matrix& Z, int n, const Strings& strings, cplx Z
 
 } // namespace
 
-TEST_CASE("Network: textbook combinations of 8 Ω drivers", "[driver]") {
+TEST_CASE("Network: textbook combinations of 8 ohm drivers", "[driver]") {
     // Parallel of two 8 Ω: 4 Ω. Series of two: 16 Ω. Parallel of four: 2 Ω. Series of four: 32 Ω.
     // Two series pairs in parallel (2+2): (8+8) ∥ (8+8) = 8 Ω.
     const cplx Zs{0.1, 0.02};
@@ -143,7 +143,7 @@ TEST_CASE("Network: textbook combinations of 8 Ω drivers", "[driver]") {
     }
 }
 
-TEST_CASE("Network: mutual coupling, parallel pair (V = Zdrv·I and KCL/KVL to 1e-12)", "[driver]") {
+TEST_CASE("Network: mutual coupling, parallel pair (V = Zdrv*I and KCL/KVL to 1e-12)", "[driver]") {
     // Symmetric (reciprocal) mutual term between two drivers with different impedances.
     const Matrix Z = {cplx{8.0, 1.0}, cplx{2.0, 0.5}, cplx{2.0, 0.5}, cplx{6.0, -2.0}};
     const cplx Zs{0.1, 0.0};
@@ -175,7 +175,7 @@ TEST_CASE("Network: mutual coupling, series of three (non-diagonal)", "[driver]"
     CHECK(constraintResidual(Z, n, seriesStrings(n), Zs, sol) <= 1e-12);
 }
 
-TEST_CASE("Network: mutual coupling, series-parallel 2+2 (non-symmetric 4×4)", "[driver]") {
+TEST_CASE("Network: mutual coupling, series-parallel 2+2 (non-symmetric 4x4)", "[driver]") {
     // Non-symmetric on purpose: the solver assumes no reciprocity. Z[1][0] ≠ Z[0][1].
     const int n = 4;
     const Matrix Z = {

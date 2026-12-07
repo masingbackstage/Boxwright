@@ -170,7 +170,7 @@ TEST_CASE("voiceCoilImpedance: Wright model", "[driver]") {
     REQUIRE_THAT(voiceCoilImpedance(sp, 0.0).real(), WithinAbs(sp.Re, 1e-15));
 }
 
-TEST_CASE("sourceImpedance: Rs + jωLs", "[driver]") {
+TEST_CASE("sourceImpedance: Rs + jwLs", "[driver]") {
     AmpConfig amp;
     amp.outputResistance = 0.1;
     amp.outputInductance = 2.0e-6;
@@ -183,7 +183,7 @@ TEST_CASE("sourceImpedance: Rs + jωLs", "[driver]") {
     REQUIRE_THAT(zDc.imag(), WithinAbs(0.0, 1e-15));
 }
 
-TEST_CASE("rigidModeImpedance: n = 0 mechanical impedance and the ω = 0 sentinel", "[driver]") {
+TEST_CASE("rigidModeImpedance: n = 0 mechanical impedance and the w = 0 sentinel", "[driver]") {
     const Air air = makeAir(20.0);
     const SpeakerPreset sp;
     const DerivedTS ts = deriveTS(sp, air);
