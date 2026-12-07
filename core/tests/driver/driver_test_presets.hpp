@@ -1,7 +1,9 @@
 #pragma once
-// Speaker presets used by the driver tests (MODEL.md §16, test 5). The presets module is written in
-// parallel, so the driver tests construct the three generic presets from the values given in the
-// task. Cms follows from the resonance, Cms = 1/((2π f_s)² M_ms), so f_s is exact by construction.
+// Speaker presets used by the driver tests (MODEL.md §16, test 5). bw::presets::builtinSpeakers() is declared
+// in config/presets.hpp but not implemented on this branch or on main, so the driver tests define the three
+// generic presets here. Values are those given in the task, except Sd for alnico and highpower, which the task
+// does not give (see below). Cms follows from the resonance, Cms = 1/((2π f_s)² M_ms), so f_s is exact by
+// construction.
 #include "boxwright/config/cabinet_config.hpp"
 #include "boxwright/math/types.hpp"
 
@@ -15,7 +17,7 @@ inline double complianceFromResonance(double fs, double mms) {
 // generic-12-ceramic: the SpeakerPreset defaults in cabinet_config.hpp.
 inline bw::SpeakerPreset ceramicPreset() { return bw::SpeakerPreset{}; }
 
-// generic-12-alnico. Sd is not given in the task for this family beyond the 0.0531 m² used here.
+// generic-12-alnico. The task does not give Sd for this preset; the generic 12-inch value 0.0531 m² is used.
 inline bw::SpeakerPreset alnicoPreset() {
     bw::SpeakerPreset sp;
     sp.id = "generic-12-alnico";
@@ -31,7 +33,7 @@ inline bw::SpeakerPreset alnicoPreset() {
     return sp;
 }
 
-// generic-12-highpower. The task does not give Sd for this preset; the generic 12" value 0.0531 m² is used.
+// generic-12-highpower. The task does not give Sd for this preset; the generic 12-inch value 0.0531 m² is used.
 inline bw::SpeakerPreset highpowerPreset() {
     bw::SpeakerPreset sp;
     sp.id = "generic-12-highpower";
