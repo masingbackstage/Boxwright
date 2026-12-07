@@ -83,21 +83,22 @@ TEST_CASE("rear duct: front-loaded load equals the exact duct two-port transform
     REQUIRE(worst <= 1e-9);
 }
 
-TEST_CASE("rear duct: the front/rear deviation is linear in t_b (10 um vs 1 um)", "[cavity][mounting]") {
+TEST_CASE("rear duct: the front/rear deviation is linear in t_b (0.1 um vs 1 um)", "[cavity][mounting]") {
     // The duct is a two-port with kL = ωt_b/c ≪ 1, so the deviation is first order in t_b and a 10× longer duct gives
-    // a 10× larger maximum deviation. The excess comes from the next term of the expansion, of relative size
-    // kt_b·|Z|/Z₀: 5e-4 at 1 µm and 5e-3 at 10 µm at the worst frequency (|Z| = 8.5e4, Z₀ ≈ 6.6e3 Pa·s/m³), which
-    // accounts for the measured 0.5 % excess. The 1 % bound is set just above that term.
+    // a 10× larger maximum deviation. The next term of the expansion has relative size kL·|Z|/Z₀ (MODEL §4.3). At the
+    // worst frequency, the top of the grid where |Z|/Z₀ ≈ 14.7 (residual and continuum mass, MODEL §5.2, §5.4), that
+    // term is 0.5 % of the first-order deviation at 1 µm and 5.7 % at 10 µm, and the latter breaks the 1 % bound. The
+    // arms are therefore 0.1 µm and 1 µm, where it stays below 0.6 %. The bound is unchanged.
     const Air air = makeAir(20.0);
-    const CavityModel rear1(singleDriver(1e-6, Mounting::RearLoaded), air, CavityOptions{});
-    const CavityModel front1(singleDriver(1e-6, Mounting::FrontLoaded), air, CavityOptions{});
-    const CavityModel front10(singleDriver(1e-5, Mounting::FrontLoaded), air, CavityOptions{});
-    const CavityModel rear10(singleDriver(1e-5, Mounting::RearLoaded), air, CavityOptions{});
+    const CavityModel rearShort(singleDriver(1e-7, Mounting::RearLoaded), air, CavityOptions{});
+    const CavityModel frontShort(singleDriver(1e-7, Mounting::FrontLoaded), air, CavityOptions{});
+    const CavityModel frontLong(singleDriver(1e-6, Mounting::FrontLoaded), air, CavityOptions{});
+    const CavityModel rearLong(singleDriver(1e-6, Mounting::RearLoaded), air, CavityOptions{});
     double hz1 = 0.0, hz10 = 0.0;
-    const double dev1 = maxRelativeDeviation(front1, rear1, hz1);
-    const double dev10 = maxRelativeDeviation(front10, rear10, hz10);
+    const double dev1 = maxRelativeDeviation(frontShort, rearShort, hz1);
+    const double dev10 = maxRelativeDeviation(frontLong, rearLong, hz10);
     const double ratio = dev10 / dev1;
-    std::printf("[duct] max deviation t_b = 1 um: %.3e (at %.1f Hz); t_b = 10 um: %.3e (at %.1f Hz); ratio %.4f\n",
+    std::printf("[duct] max deviation t_b = 0.1 um: %.3e (at %.1f Hz); t_b = 1 um: %.3e (at %.1f Hz); ratio %.4f\n",
                 dev1, hz1, dev10, hz10, ratio);
     REQUIRE(std::abs(ratio - 10.0) <= 0.1);  // 1 % of the expected ratio
 }

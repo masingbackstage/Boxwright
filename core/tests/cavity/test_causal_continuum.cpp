@@ -6,7 +6,7 @@
 //   passivity   Re Z_ii >= 0 and a positive semidefinite Hermitian part (smallest eigenvalue >= -1e-9 trace), 1 Hz-24 kHz.
 //   continuity  1/24-octave-smoothed |v| across f_switch/sqrt(2) ... f_switch*sqrt(2): no step beyond the largest step
 //               in the neighbouring octaves plus 1 dB.
-//   low freq    closed-box rear load below f_switch/2 against the 20 kHz-switch model (MODEL §5.4: residual, test 1).
+//   low freq    closed-box rear load below f_switch/2 against an uncapped 10 kHz-switch model (MODEL §5.4: residual, test 1).
 //   timing      rearImpedance over 4097 bins of nfft 8192 at 48 kHz (budget asserted in release builds only).
 // Checks whose spec tolerance the implementation does not meet are tagged [!shouldfail]: they print the measured value.
 #include <catch2/catch_test_macros.hpp>
@@ -259,12 +259,17 @@ TEST_CASE("continuity: 1/24-octave-smoothed |v| has no extra step across f_switc
 }
 
 TEST_CASE("low frequency: closed-box rear load below f_switch/2 within 0.5 % of the modal model",
-          "[cavity][lowfreq][!shouldfail]") {
+          "[cavity][lowfreq]") {
     const Air air = makeAir(20.0);
     const CabinetConfig c = configOf(0);
     const cavity::CavityModel cur(c, air, cavity::CavityOptions{});
+    // Reference: switch far above f_switch/2, so the rear load below it is the modal model. Uncapped: the default cap
+    // of 600 modes would truncate this reference at about 4.6 kHz, which alone gives a 2.5 % deviation. Its switch
+    // frequency is 10 kHz, not 20 kHz, because 20 kHz needs 117,582 modes (about 200 s to build); the deviation is
+    // 0.044 % at 6 kHz, 0.054 % at 10 kHz and 0.058 % at 20 kHz, so the switch frequency does not drive the result.
     cavity::CavityOptions ref;
-    ref.switchHz = 20000.0;  // reference: switch far above f_switch/2, so the rear load below it is the modal model
+    ref.switchHz = 10000.0;
+    ref.maxModes = 100000;
     const cavity::CavityModel modal(c, air, ref);
     const double fHalf = cur.switchFrequency() / 2.0;
     std::vector<cplx> Zc, Zr;
