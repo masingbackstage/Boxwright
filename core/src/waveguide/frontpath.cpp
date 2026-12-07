@@ -308,37 +308,53 @@ bool FrontPath::interiorField(std::size_t k, const Vec3& pLocal, const Vec3& axi
     return solveInterior(*impl_, k, pLocal, axisLocal, pressure, gradient);
 }
 
-std::vector<std::size_t> FrontPath::interiorMicOperator(const std::vector<Vec3>& pts, const std::vector<double>& w,
-                                                        const Vec3& axisLocal, double alpha, std::vector<cplx>& op) const {
+FrontPath::InteriorAnchors FrontPath::interiorMicAnchors(const std::vector<Vec3>& pts, const std::vector<double>& w,
+                                                        const Vec3& axisLocal, double alpha) const {
+    const Impl& I = *impl_;
+    InteriorAnchors A;
+    A.M = static_cast<std::size_t>(I.M);
+    A.numAnchors = static_cast<std::size_t>(I.anchorMax) + 1;
+    const std::size_t Q = std::min(pts.size(), w.size());
+    if (A.M == 0 || Q == 0) return A;
+    const std::size_t M = A.M, NA = A.numAnchors;
+
+    // One solve per anchor; all points are evaluated from the same back-face state. The combined vector per anchor is
+    // c_j[n] = Σ_q w_q (α p_q[n] + (1 − α) g_q[n]), which the kernel interpolates like any anchor value. Anchors are
+    // independent and each writes only its own slots, so any executor gives the same values.
+    A.c.assign(NA * M, cplx{});
+    std::vector<unsigned char> inside(NA * Q, 0);
+    auto solveAnchor = [&](int ji) {
+        const std::size_t j = static_cast<std::size_t>(ji);
+        const double omega = j == 0 ? kTwoPi * kLowFrequencyHz : kTwoPi * I.anchorHz * static_cast<double>(j);
+        BinSolution st;
+        std::vector<cplx> pr, gr;
+        solveAtOmega(I, omega, st, true);
+        for (std::size_t q = 0; q < Q; ++q) {
+            if (!evaluateInterior(I, omega, st, pts[q], axisLocal, pr, gr)) continue;
+            inside[j * Q + q] = 1;
+            for (std::size_t m = 0; m < M; ++m) A.c[j * M + m] += w[q] * (alpha * pr[m] + (1.0 - alpha) * gr[m]);
+        }
+    };
+    if (I.opt.parallelFor) {
+        I.opt.parallelFor(static_cast<int>(NA), solveAnchor);
+    } else {
+        for (std::size_t j = 0; j < NA; ++j) solveAnchor(static_cast<int>(j));
+    }
+    for (std::size_t q = 0; q < Q; ++q) {
+        bool in = false;
+        for (std::size_t j = 0; j < NA && !in; ++j) in = inside[j * Q + q] != 0;
+        if (!in) A.outside.push_back(q);
+    }
+    return A;
+}
+
+void FrontPath::interiorMicOperator(const InteriorAnchors& A, std::vector<cplx>& op) const {
     const Impl& I = *impl_;
     const std::size_t M = static_cast<std::size_t>(I.M);
     const std::size_t L = static_cast<std::size_t>(I.taps);
     const std::size_t K = I.bound ? I.grid.numBins() : 0;
     op.assign(K * M, cplx{});
-    std::vector<std::size_t> outside;
-    if (!I.bound || M == 0 || pts.empty()) return outside;
-    const std::size_t Q = std::min(pts.size(), w.size());
-
-    // One solve per anchor; all points are evaluated from the same back-face state. The combined vector per anchor is
-    // c_j[n] = Σ_q w_q (α p_q[n] + (1 − α) g_q[n]), which the kernel interpolates like any anchor value.
-    const std::size_t NA = static_cast<std::size_t>(I.anchorMax) + 1;
-    std::vector<cplx> c(NA * M, cplx{});
-    std::vector<bool> inside(Q, false);
-    std::vector<cplx> pr, gr;
-    for (std::size_t j = 0; j < NA; ++j) {
-        const double omega = j == 0 ? kTwoPi * kLowFrequencyHz : kTwoPi * I.anchorHz * static_cast<double>(j);
-        BinSolution st;
-        solveAtOmega(I, omega, st, true);
-        for (std::size_t q = 0; q < Q; ++q) {
-            if (!evaluateInterior(I, omega, st, pts[q], axisLocal, pr, gr)) continue;
-            inside[q] = true;
-            for (std::size_t m = 0; m < M; ++m) c[j * M + m] += w[q] * (alpha * pr[m] + (1.0 - alpha) * gr[m]);
-        }
-    }
-    for (std::size_t q = 0; q < Q; ++q) {
-        if (!inside[q]) outside.push_back(q);
-    }
-
+    if (!I.bound || M == 0 || A.M != M || A.c.empty()) return;
     // Bin 0 is zero (no field at DC); bins k ≥ 1 interpolate the anchors with the bound kernel.
     for (std::size_t k = 1; k < K; ++k) {
         for (std::size_t t = 0; t < L; ++t) {
@@ -347,12 +363,23 @@ std::vector<std::size_t> FrontPath::interiorMicOperator(const std::vector<Vec3>&
             const int j = I.tap0[k] + static_cast<int>(t);
             const std::size_t ia = static_cast<std::size_t>(j >= 0 ? j : -j);
             for (std::size_t m = 0; m < M; ++m) {
-                const cplx v = c[ia * M + m];
+                const cplx v = A.c[ia * M + m];
                 op[k * M + m] += wt * (j >= 0 ? v : std::conj(v));
             }
         }
     }
-    return outside;
+}
+
+std::vector<std::size_t> FrontPath::interiorMicOperator(const std::vector<Vec3>& pts, const std::vector<double>& w,
+                                                        const Vec3& axisLocal, double alpha, std::vector<cplx>& op) const {
+    const std::size_t K = impl_->bound ? impl_->grid.numBins() : 0;
+    if (!impl_->bound || impl_->M == 0 || pts.empty()) {
+        op.assign(K * static_cast<std::size_t>(impl_->M), cplx{});
+        return {};
+    }
+    const InteriorAnchors A = interiorMicAnchors(pts, w, axisLocal, alpha);
+    interiorMicOperator(A, op);
+    return A.outside;
 }
 
 double FrontPath::frontCavityResonanceHz() const { return impl_->cavityHz; }

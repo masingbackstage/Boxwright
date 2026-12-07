@@ -6,7 +6,7 @@
 // own against the 0.1 dB / 1 deg interpolation spec.
 //  (a) One duct mode: the solver with N_b = 1 reproduces the line terminated by the plane mode's Zorumski radiation
 //      impedance R1 + jX1 to 1e-6.
-//  (b) The default duct-mode count (N_b = 5 for ka < 0.5 under the MODEL §4.2 rule) against the line whose higher
+//  (b) The default duct-mode count (fixed by f_max, MODEL §4.2) against the line whose higher
 //      aperture modes are terminated by their decaying duct impedance (fixture
 //      transmissionLineFrontLoadDuctMatched), 1 %.
 //  (A pressure-release termination of the higher aperture modes is not a valid reference: a decaying duct mode is
@@ -121,13 +121,15 @@ TEST_CASE("Cylinder, default duct modes vs duct-matched transmission line, ka < 
     const CabinetConfig c = wgtest::cylinderConfig(kRadius, kLength);
     const FrequencyGrid grid = wgtest::makeGrid(4096);
     const structure::StructuralModes modes = wgtest::syntheticModes(c, 1, 64);
-    const int N = 1 + waveguide::WaveguideOptions{}.extraEvanescent;  // MODEL §4.2 rule for ka < 0.5
-    const auto ref = [&](std::size_t k) {
-        return wgtest::transmissionLineFrontLoadDuctMatched(kRadius, kLength, grid.omega(k), air, N);
-    };
     waveguide::WaveguideOptions exact;
     exact.anchorSpacingHz = exactSpacing(grid);
     const waveguide::FrontPath fp(c, 0, modes, grid, air, exact);
+    // The reference uses the solver's own duct-mode count: fixed per section by the propagating modes at f_max plus
+    // extraEvanescent (MODEL §4.2); the cylinder has one section, so it is the aperture count.
+    const int N = fp.numApertureModes();
+    const auto ref = [&](std::size_t k) {
+        return wgtest::transmissionLineFrontLoadDuctMatched(kRadius, kLength, grid.omega(k), air, N);
+    };
     const Worst w = worstRelative(fp, grid, ref, LowKa{air.c});
     const waveguide::FrontPath fDef(c, 0, modes, grid, air);
     const Worst wd = worstRelative(fDef, grid, ref, LowKa{air.c});

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <functional>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -88,6 +89,24 @@ struct RearRadiation {
 // Worker threads for the per-bin modal reduction (ARCHITECTURE §4.2: a small fixed pool, bins partitioned).
 constexpr unsigned kReductionThreads = 4;
 constexpr bool kReuseEvenBins = true;
+
+// Executor for the waveguide's independent anchor solves (WaveguideOptions::parallelFor). The module creates no
+// threads (AGENTS.md); this small fixed pool does, with an interleaved partition. It captures nothing, so a cached
+// FrontPath may keep it. Every index writes its own slot, so the result does not depend on the thread count.
+void anchorPool(int count, const std::function<void(int)>& body) {
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int T = static_cast<int>(std::clamp(hw == 0 ? 1u : hw, 1u, kReductionThreads));
+    if (T == 1 || count < 2) {
+        for (int i = 0; i < count; ++i) body(i);
+        return;
+    }
+    std::vector<std::thread> pool;
+    for (int t = 0; t < T; ++t)
+        pool.emplace_back([&body, count, T, t] {
+            for (int i = t; i < count; i += T) body(i);
+        });
+    for (auto& th : pool) th.join();
+}
 
 struct ModalReduction {
     int nfft = 0, M = 0, Nap = 0;
@@ -238,6 +257,7 @@ struct IrEngine::Impl {
         std::vector<std::string> warnings;  // re-emitted on every hit, once per generate
     };
     GridCache<Radiation> rad;  // L3 × grid
+    GridCache<waveguide::FrontPath::InteriorAnchors> interior;  // L3, slot = driver index (grid-independent)
     std::vector<cplx> lastH, lastZin;
     int lastNfft = 0;
 };
@@ -365,6 +385,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 waveguide::WaveguideOptions wo;
                 wo.sections = cfg.model.waveguideSections;
                 wo.maxModes = cfg.model.waveguideMaxModes;
+                wo.parallelFor = anchorPool;
                 // Drivers with the same effective mounting share one FrontPath (identical geometry).
                 std::shared_ptr<waveguide::FrontPath> byMount[2];
                 for (int i = 0; i < Nd; ++i) {
@@ -437,7 +458,16 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                                               qp.position.z + gi.baffleFrontZ});
                             lw.push_back(qp.weight);
                         }
-                        const auto outside = fronts[i]->interiorMicOperator(lp, lw, pose.axis, alpha, dr.interiorOp);
+                        // The anchor solves do not depend on the grid (MODEL §4.2): once per mic position, then bound
+                        // to each grid of the aliasing loop.
+                        auto ia = impl_->interior.find(radBase, i);
+                        if (!ia) {
+                            ia = std::make_shared<waveguide::FrontPath::InteriorAnchors>(
+                                fronts[i]->interiorMicAnchors(lp, lw, pose.axis, alpha));
+                            impl_->interior.put(radBase, i, ia);
+                        }
+                        fronts[i]->interiorMicOperator(*ia, dr.interiorOp);
+                        const auto& outside = ia->outside;
                         if (!outside.empty())
                             radAll->warnings.push_back(std::to_string(outside.size()) +
                                                            " capsule quadrature points lie outside the waveguide and were "

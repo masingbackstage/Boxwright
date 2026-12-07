@@ -18,6 +18,7 @@
 // Limit (test 8a): t_b → 0 and t_g → 0 ⇒ both mountings have the aperture at z = h_sur; the rear-loaded
 //   aperture is wider (a_cut ≥ r_s) but its extra annulus is rigid at that plane, so the radiated field and
 //   loads must converge (up to modal-truncation error).
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -96,6 +97,17 @@ public:
     // Bin 0 is zero. Returns the indices of points outside the waveguide (they contribute 0).
     std::vector<std::size_t> interiorMicOperator(const std::vector<Vec3>& pointsLocal, const std::vector<double>& weights,
                                                  const Vec3& axisLocal, double alpha, std::vector<cplx>& op) const;
+    // The same operator split in two (additive): the anchor solves, which do not depend on the bound grid (absolute
+    // anchors, MODEL §4.2), and the kernel binding to the bound grid. A caller that binds several grids for one mic
+    // position (the §11.4 aliasing loop) solves the anchors once. Uses WaveguideOptions::parallelFor if set.
+    struct InteriorAnchors {
+        std::size_t M = 0, numAnchors = 0;
+        std::vector<cplx> c;                // [j·M + n]
+        std::vector<std::size_t> outside;   // indices of points outside the waveguide
+    };
+    InteriorAnchors interiorMicAnchors(const std::vector<Vec3>& pointsLocal, const std::vector<double>& weights,
+                                       const Vec3& axisLocal, double alpha) const;
+    void interiorMicOperator(const InteriorAnchors& anchors, std::vector<cplx>& op) const;
     // ψ_m(r) for the radiation module (r in m, 0..apertureRadius).
     std::vector<std::function<double(double)>> apertureProfiles() const;
 
