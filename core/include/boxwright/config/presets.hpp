@@ -22,7 +22,7 @@ std::vector<SpeakerPreset> builtinSpeakers();  // generic-12-ceramic, generic-12
 // dynamic-cardioid-generic, ribbon-fig8-generic, sdc-generic (MODEL §10), then large-diaphragm-condenser-generic and
 // dynamic-421-style-generic. The last two are appended, so the indices of the first three do not change.
 std::vector<MicModel> builtinMics();
-// Seven cabinets: 1x12 open and closed, 2x12 open, closed and half-open, 4x12 closed and oversized. See
+// Eight cabinets: 1x12 open and closed, 2x12 open, closed and half-open, 4x12 closed, oversized and slanted. See
 // presets/cabinets/README.md for the sources and what is assumed.
 std::vector<CabinetPreset> builtinCabinets();
 CabinetConfig defaultConfig();  // generic 1x12 closed, rear-loaded, dynamic mic 2 cm from cap
