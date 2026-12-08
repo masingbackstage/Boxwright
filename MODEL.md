@@ -494,6 +494,7 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 12. **Rear duct above cut-on** (front-loaded): plane-wave two-port applied at all frequencies (§5.4); higher duct modes above $1.84c/(2\pi a_{cut})$ are not represented.
 13. **Open-back high frequencies** (§5.5, §8.5): above $f_{open}$ the patch model and the statistical rear emission are still joined by a real-weight blend in ω, which is not causal (pre-onset energy in open/half-open IRs). To be replaced by a causal formulation (open item, phase 4).
 
+14. **Front waveguide discretisation** (§4.2): at the default $N_s = 28$ stair sections the front transfer T of a 12" rear-loaded driver is within about 1.5 dB of the converged (896-section) solution, worst near 12 kHz; 0.2 dB needs about 450 sections (measured 11× the construction cost). The section-count convergence test (28 → 56 within 0.2 dB / 2°) is therefore a known failure. An area-overlap junction remap was tried and rejected: it made the 56→112 steps smaller but moved the default 0.9 dB further from the converged answer. Open item: a cheaper per-section solve or a higher-order wall discretisation.
 ---
 
 ## 16. Validation tests (all automated in `/core/tests`)
