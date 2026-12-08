@@ -1,10 +1,12 @@
 // Built-in presets. Every value here is generic and approximated: none is a measurement of a named product, and each
 // speaker carries the provenance "generic / approximated" (presets.hpp). The alnico and high-power presets set their
 // compliance Cms from a chosen free-air resonance fs and moving mass Mms (MODEL §2.1), so their fs is exact by
-// construction. The other values are set by hand; the tests check the resulting Qts.
+// construction. The other values are set by hand; the tests check the resulting Qts. The cabinet sizes are the external
+// sizes of listed products; their sources are in presets/cabinets/README.md.
 #include "boxwright/config/presets.hpp"
 
 #include <numbers>
+#include <utility>
 
 #include "boxwright/config/layouts.hpp"
 
@@ -65,7 +67,7 @@ SpeakerPreset highPowerSpeaker() {
     return s;
 }
 
-// Mic presets. Names are the MODEL §10 preset labels; the pattern α is 1 omni, 0.5 cardioid, 0 figure-8 (MODEL §10).
+// Mic presets. The pattern α is 1 omni, 0.5 cardioid, 0 figure-8 (MODEL §10). The three MODEL §10 presets come first.
 MicModel dynamicCardioidMic() { return MicModel{}; }
 
 MicModel ribbonMic() {
@@ -97,6 +99,83 @@ MicModel smallDiaphragmCondenserMic() {
     return m;
 }
 
+// The two mics below are appended after the MODEL §10 presets, so the indices of those three, and any saved state that
+// stores them, keep their meaning. Every value is generic and reasoned, not measured.
+
+MicModel largeDiaphragmCondenserMic() {
+    MicModel m;
+    m.id = "large-diaphragm-condenser-generic";
+    m.name = "Large-diaphragm condenser, generic";
+    m.pattern = 0.5;          // cardioid
+    m.capsuleRadius = 0.013;  // about 13 mm: a 1 inch class capsule
+    // MODEL §10 says a condenser's diaphragm resonance lies above the band. For a capsule this large the usual response
+    // has its presence peak inside the top octave of the band, so this preset puts the peak at 12 kHz. That is a
+    // deliberate deviation from the sentence, and the change report lists it.
+    m.resonanceHz = 12000.0;
+    m.resonanceQ = 1.0;
+    m.resonanceGainDb = 3.0;
+    m.lowCornerHz = 20.0;
+    m.highCornerHz = 20000.0;
+    return m;
+}
+
+MicModel dynamic421StyleMic() {
+    MicModel m;
+    m.id = "dynamic-421-style-generic";
+    m.name = "421-style dynamic cardioid, generic";
+    m.pattern = 0.5;           // cardioid
+    m.capsuleRadius = 0.0125;  // about a 25 mm diaphragm, generic
+    m.resonanceHz = 5000.0;    // presence lift in the 4 to 6 kHz region, generic shape
+    m.resonanceQ = 1.2;
+    m.resonanceGainDb = 3.0;
+    m.lowCornerHz = 40.0;      // low-frequency roll-off, generic
+    m.highCornerHz = 17000.0;
+    return m;
+}
+
+// The external size of a listed cabinet, in metres.
+struct ExternalSize {
+    double width;
+    double height;
+    double depth;
+};
+
+// A cabinet preset from its external size. applyLayout places the drivers, as for any cabinet of that layout. Every
+// preset is front-loaded, which is an assumption (see presets/cabinets/README.md). The panel material is birch ply
+// throughout: it reaches the IR only when panels are enabled (MODEL §9.1), and the presets leave them off.
+CabinetPreset makeCabinet(std::string id, std::string name, std::string provenance, std::string note, Layout layout,
+                          ExternalSize size, BackType back, SpeakerPreset speaker, bool grilleCloth) {
+    CabinetPreset p;
+    p.id = std::move(id);
+    p.name = std::move(name);
+    p.provenance = std::move(provenance);
+    p.note = std::move(note);
+    p.generic = true;
+
+    CabinetConfig& c = p.config;
+    c.cabinet.layout = layout;
+    c.cabinet.width = size.width;
+    c.cabinet.height = size.height;
+    c.cabinet.depth = size.depth;
+    c.cabinet.backType = back;
+    c.cabinet.grilleCloth = grilleCloth;  // the combos have a cloth front (MODEL §8.6); the rest have none
+    c.mounting.mounting = Mounting::FrontLoaded;
+    c.speaker = std::move(speaker);
+    applyLayout(c);
+
+    if (back == BackType::HalfOpen) {
+        // A top opening that runs the full internal width and 30 % of the internal height, flush with the top of the
+        // back (MODEL §5.5). ParamMapper builds the same geometry, so a loaded preset reproduces it in the plugin.
+        const double tw = c.cabinet.wallThickness;
+        const double innerWidth = c.cabinet.width - 2.0 * tw;
+        const double innerHeight = c.cabinet.height - 2.0 * tw;
+        c.cabinet.openingWidth = innerWidth;
+        c.cabinet.openingHeight = 0.30 * innerHeight;
+        c.cabinet.openingCenterY = c.cabinet.height - tw - 0.5 * c.cabinet.openingHeight;
+    }
+    return p;
+}
+
 } // namespace
 
 std::vector<SpeakerPreset> builtinSpeakers() {
@@ -104,7 +183,47 @@ std::vector<SpeakerPreset> builtinSpeakers() {
 }
 
 std::vector<MicModel> builtinMics() {
-    return {dynamicCardioidMic(), ribbonMic(), smallDiaphragmCondenserMic()};
+    return {dynamicCardioidMic(), ribbonMic(), smallDiaphragmCondenserMic(), largeDiaphragmCondenserMic(),
+            dynamic421StyleMic()};
+}
+
+std::vector<CabinetPreset> builtinCabinets() {
+    const std::vector<SpeakerPreset> speakers = builtinSpeakers();
+    const SpeakerPreset& ceramic = speakers[0];
+    const SpeakerPreset& alnico = speakers[1];
+    const SpeakerPreset& highPower = speakers[2];
+    return {
+        makeCabinet("generic-1x12-open-combo", "1x12 open-back combo, generic / approximated",
+                    "generic / approximated: size from Fender Blues Junior 1x12 combo listings; back type assumed",
+                    "Open back assumed. The listings do not state the construction, and the size includes the chassis.",
+                    Layout::L1x12, {0.46, 0.41, 0.25}, BackType::Open, ceramic, true),
+        makeCabinet("generic-1x12-closed", "1x12 closed cabinet, generic / approximated",
+                    "generic / approximated: size from Marshall 1912 (Celestion G12B-150) cabinet listings; back type assumed",
+                    "Closed back assumed. The listings do not state the construction.",
+                    Layout::L1x12, {0.50, 0.47, 0.29}, BackType::Closed, ceramic, false),
+        makeCabinet("generic-2x12-open-combo", "2x12 open-back combo, generic / approximated",
+                    "generic / approximated: size from Vox V212C 2x12 cabinet listings",
+                    "Open back as the cabinet is sold. Not checked against a second source.",
+                    Layout::L2x12, {0.71, 0.56, 0.27}, BackType::Open, ceramic, true),
+        makeCabinet("generic-2x12-closed", "2x12 closed cabinet, generic / approximated",
+                    "generic / approximated: size from the Marshall 1936 2x12 listing",
+                    "Closed back taken from a customer review, not from the spec sheet. Generic high-power speaker.",
+                    Layout::L2x12, {0.74, 0.60, 0.305}, BackType::Closed, highPower, false),
+        makeCabinet("generic-2x12-half-open-combo", "2x12 half-open combo, generic / approximated",
+                    "generic / approximated: size from the Vox AC30 combo listing (BH Photo); back and opening assumed",
+                    "Half-open back with a top opening of full internal width and 30 % of the internal height, both "
+                    "assumed. Generic alnico speaker, as the AC30C2X is sold with blue alnicos.",
+                    Layout::L2x12, {0.704, 0.566, 0.262}, BackType::HalfOpen, alnico, true),
+        makeCabinet("generic-4x12-closed", "4x12 straight closed cabinet, generic / approximated",
+                    "generic / approximated: size from the Marshall 1960A 4x12 listing (angled model)",
+                    "The straight form is assumed to share the angled model's size. Generic high-power speaker.",
+                    Layout::L4x12, {0.77, 0.755, 0.365}, BackType::Closed, highPower, false),
+        makeCabinet("generic-4x12-oversized-closed", "4x12 oversized closed cabinet, generic / approximated",
+                    "generic / approximated: the core layout default size; no listing found",
+                    "Unsourced placeholder: the size is layouts.cpp's default for the oversized 4x12. Generic high-power "
+                    "speaker.",
+                    Layout::L4x12Oversized, {0.80, 0.82, 0.38}, BackType::Closed, highPower, false),
+    };
 }
 
 CabinetConfig defaultConfig() {

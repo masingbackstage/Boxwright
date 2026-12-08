@@ -1,0 +1,12 @@
+{
+  "capsuleRadius": 0.0125,
+  "generic": true,
+  "highCornerHz": 17000.0,
+  "id": "dynamic-421-style-generic",
+  "lowCornerHz": 40.0,
+  "name": "421-style dynamic cardioid, generic",
+  "pattern": 0.5,
+  "resonanceGainDb": 3.0,
+  "resonanceHz": 5000.0,
+  "resonanceQ": 1.2
+}

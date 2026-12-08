@@ -1,0 +1,167 @@
+{
+  "amp": {
+    "outputInductance": 0.0,
+    "outputResistance": 0.1
+  },
+  "cabinet": {
+    "backThickness": 0.012,
+    "backType": "closed",
+    "baffleThickness": 0.018,
+    "bracingVolume": 0.0,
+    "depth": 0.38,
+    "drivers": [
+      {
+        "x": 0.24500000000000002,
+        "y": 0.565
+      },
+      {
+        "x": 0.555,
+        "y": 0.565
+      },
+      {
+        "x": 0.24500000000000002,
+        "y": 0.255
+      },
+      {
+        "x": 0.555,
+        "y": 0.255
+      }
+    ],
+    "fillFraction": 0.0,
+    "grilleCloth": false,
+    "grilleFlowResistance": 50.0,
+    "grilleOffset": 0.02,
+    "grilleSurfaceMass": 0.15,
+    "height": 0.82,
+    "layout": "4x12-oversized",
+    "liningCoverage": 1.0,
+    "liningFlowResistivity": 10000.0,
+    "liningThickness": 0.0,
+    "materialId": "birch_ply",
+    "openingCenterY": 0.0,
+    "openingHeight": 0.0,
+    "openingWidth": 0.0,
+    "slantAngleDeg": 0.0,
+    "tolex": true,
+    "wallThickness": 0.018,
+    "width": 0.8
+  },
+  "environment": {
+    "staticPressure": 101325.0,
+    "temperatureC": 20.0
+  },
+  "mic": {
+    "distance": 0.02,
+    "model": {
+      "capsuleRadius": 0.009,
+      "generic": true,
+      "highCornerHz": 15000.0,
+      "id": "dynamic-cardioid-generic",
+      "lowCornerHz": 50.0,
+      "name": "Dynamic cardioid (57-style), generic",
+      "pattern": 0.5,
+      "resonanceGainDb": 4.0,
+      "resonanceHz": 6000.0,
+      "resonanceQ": 1.5
+    },
+    "offsetX": 0.0,
+    "offsetY": 0.0,
+    "reference": "dust-cap",
+    "speakerIndex": 0,
+    "tiltAzimuthDeg": 0.0,
+    "tiltDeg": 0.0
+  },
+  "model": {
+    "cavitySwitchHz": 0.0,
+    "enableBreakup": true,
+    "enableCavityModes": true,
+    "enableDiffraction": true,
+    "enablePanels": false,
+    "maxCavityModes": 600,
+    "openingPatchesX": 4,
+    "openingPatchesY": 4,
+    "waveguideDecimation": 4,
+    "waveguideMaxModes": 24,
+    "waveguideSections": 28
+  },
+  "mounting": {
+    "cutoutRadius": 0.141,
+    "edgeProfile": "square",
+    "edgeSize": 0.003,
+    "mounting": "front-loaded"
+  },
+  "output": {
+    "normalization": "none",
+    "trimBulkDelay": true
+  },
+  "preset": {
+    "generic": true,
+    "id": "generic-4x12-oversized-closed",
+    "name": "4x12 oversized closed cabinet, generic / approximated",
+    "note": "Unsourced placeholder: the size is layouts.cpp's default for the oversized 4x12. Generic high-power speaker.",
+    "provenance": "generic / approximated: the core layout default size; no listing found"
+  },
+  "schemaVersion": 1,
+  "speaker": {
+    "Bl": 14.5,
+    "Cms": 0.00016154525453178858,
+    "Ki": 0.0,
+    "Kr": 0.0,
+    "L2": 0.0015,
+    "Le": 0.00035,
+    "Mms": 0.032,
+    "R2": 14.0,
+    "Re": 5.9,
+    "Rms": 2.6,
+    "Sd": 0.0531,
+    "Xi": 0.0,
+    "Xr": 0.0,
+    "breakupModel": "shell-fe",
+    "cone": {
+      "density": 550.0,
+      "lossFactor": 0.045,
+      "poisson": 0.3,
+      "thickness": 0.0005,
+      "youngsModulus": 3000000000.0
+    },
+    "dustCap": {
+      "density": 600.0,
+      "lossFactor": 0.06,
+      "poisson": 0.3,
+      "thickness": 0.0003,
+      "youngsModulus": 2000000000.0
+    },
+    "generic": true,
+    "geometry": {
+      "depth": 0.058,
+      "displacementVolume": 0.0015,
+      "dustCapHeight": 0.012,
+      "dustCapRadius": 0.038,
+      "flare": 0.0,
+      "frameOpeningRadius": 0.135,
+      "gasketThickness": 0.006,
+      "neckRadius": 0.0254,
+      "outerRadius": 0.123,
+      "surroundHeight": 0.005,
+      "surroundWidth": 0.01
+    },
+    "id": "generic-12-highpower",
+    "modalTable": [],
+    "name": "Generic 12\" high-power guitar speaker",
+    "nominalImpedance": 8.0,
+    "provenance": "generic / approximated",
+    "surround": {
+      "density": 700.0,
+      "lossFactor": 0.15,
+      "poisson": 0.4,
+      "thickness": 0.0003,
+      "youngsModulus": 200000000.0
+    },
+    "surroundStiffnessFraction": 0.3,
+    "voiceCoilMass": -1.0,
+    "voiceCoilModel": "lr2"
+  },
+  "wiring": {
+    "kind": "auto"
+  }
+}
