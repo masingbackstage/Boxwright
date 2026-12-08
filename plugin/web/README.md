@@ -24,13 +24,15 @@ With no host present, the page uses `mock.js`, and the top bar shows **MOCK BACK
 | `mock.js` | The mock backend, used when there is no host. |
 | `params.js` | The 34 automatable parameters (PARAMS.md §1): IDs, types, ranges, choices, units, defaults. |
 | `mapping.js` | Pure helpers: value mapping, formatting, input parsing, gizmo geometry. No DOM, so Node can test it. |
+| `snapshot-model.js` | Pure rules for the A/B snapshots (PARAMS.md §5): the slot states, the toggle target, the difference test and the panel text. No DOM. |
+| `snapshots.js` | The A/B panel: the store, recall and toggle buttons, the slot states, and the status and error lines. |
 | `controls.js`, `dom.js` | The controls, bound to the bridge's states. |
 | `plots.js` | Canvas 2D plots: Response, Impedance, IR. |
 | `view3d.js` | The Three.js cabinet and the microphone gizmo. |
 | `diagnostics.js` | The status line, the "generic / approximated" badge and the diagnostics numbers. |
 | `export.js` | The Export IR section (`exportIr`). |
 | `vendor/three/` | Three.js 0.170.0 (MIT). See `PROVENANCE.md` there. |
-| `tests/` | `mapping.test.mjs` and `params-contract.test.mjs` (Node), `ui-smoke.mjs` (browser). |
+| `tests/` | `mapping.test.mjs`, `params-contract.test.mjs` and `snapshots.test.mjs` (Node), `ui-smoke.mjs` (browser). |
 | `docs/` | Screenshots from the browser check. |
 
 ## Bridge to JUCE
@@ -42,8 +44,8 @@ With no host present, the page uses `mock.js`, and the top bar shows **MOCK BACK
 | `getSliderState(id)` for Float | `WebSliderRelay` named `id` |
 | `getComboBoxState(id)` for Choice | `WebComboBoxRelay` named `id` |
 | `getToggleState(id)` for Bool | `WebToggleButtonRelay` named `id` |
-| events `diagnostics`, `ir`, `geometry`, `status` | `backend.addEventListener(name)`; C++ `emitEventIfBrowserIsVisible`, JSON payloads |
-| native functions `exportIr`, `useTypicalSize`, `requestState`, `setMicPosition` | `getNativeFunction(name)`; C++ `withNativeFunction` |
+| events `diagnostics`, `ir`, `geometry`, `status`, `snapshots` | `backend.addEventListener(name)`; C++ `emitEventIfBrowserIsVisible`, JSON payloads |
+| native functions `exportIr`, `useTypicalSize`, `requestState`, `setMicPosition`, `storeSnapshot`, `recallSnapshot`, `toggleSnapshot` | `getNativeFunction(name)`; C++ `withNativeFunction` |
 
 The shell must:
 - serve `juce/index.js` at `./juce/index.js`, and `juce/check_native_interop.js` beside it (`index.js` imports it);
@@ -69,7 +71,7 @@ Run in `plugin/web`:
 
 ```sh
 npm test
-# node --test: mapping helpers and the PARAMS.md contract (30 tests)
+# node --test: mapping helpers, the PARAMS.md contract and the snapshot rules (48 tests)
 
 PLAYWRIGHT_CORE=/path/to/playwright-core/index.mjs CHROME_PATH=/path/to/chrome npm run smoke -- <outDir>
 # headless Chromium with software WebGL 2: 11 browser checks; writes main-view.png,
@@ -78,12 +80,15 @@ PLAYWRIGHT_CORE=/path/to/playwright-core/index.mjs CHROME_PATH=/path/to/chrome n
 
 The browser checks cover: all 34 parameters bound; the mock label; the 3D view and the plot drawing pixels; diagnostics populated at start-up; a slider drag changing the mock's state; a gizmo plane drag sending `setMicPosition` in cm, consistent with the geometry; the distance handle; the 4×12 layout reported invalid at the default size and valid after "Use typical size"; the half-open configuration regenerating; and no console errors or warnings.
 
+The smoke checks do not cover the snapshot panel. The snapshot rules and the panel's text are covered by `tests/snapshots.test.mjs`, and the mock's snapshot behaviour is covered there too.
+
 ES2020 syntax was checked with acorn (`ecmaVersion: 2020`) on every module and test. That check script is not in the repository.
 
 ## Not verified
 
 - WebKitGTK 4.1 (Linux), WebView2 (Windows) and WKWebView (macOS). Only headless Chromium was run.
 - The JUCE branch of `bridge.js` (there is no host).
+- The snapshot panel inside a real WebView, and the three snapshot natives through the host. The C++ tests cover the processor side only (`plugin/tests`, tagged `[snapshot]`).
 - Acoustic results. The mock computes none.
 
 ## Open issues
@@ -99,3 +104,4 @@ ES2020 syntax was checked with acorn (`ecmaVersion: 2020`) on every module and t
 9. **WebGL 2.** The 3D view needs it. Without it, the view shows a note and the plots and controls still work.
 10. **Mock stand-ins.** The mock's `exportIr` returns a mock path and writes nothing. Its `useTypicalSize` uses its own size table; the host uses `defaultCabinetSize(layout)`. Its speaker and microphone names are illustrative.
 11. **Screenshot scale.** In `docs/half-open-4x12-mic-moved.png` the moved capsule is small in the frame, so the gizmo is hard to see at that scale.
+12. **Snapshots in the mock.** The mock's A/B snapshots hold the 31 sound parameters only, not the four Extra settings, so a recall in the mock does not change the environment or the model options. The host does both (PARAMS.md §5).

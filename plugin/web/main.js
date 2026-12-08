@@ -7,6 +7,7 @@ import { createControls } from "./controls.js";
 import { createDiagnostics } from "./diagnostics.js";
 import { createExport } from "./export.js";
 import { createPlots } from "./plots.js";
+import { createSnapshots } from "./snapshots.js";
 import { createView3D } from "./view3d.js";
 
 // Changing these changes which driver the gizmo uses or where its reference plane sits. The geometry event
@@ -31,6 +32,7 @@ async function boot() {
   const plots = createPlots({ canvas: $("#plot-canvas"), readout: $("#plot-readout"), onModeChange: showMode });
   const diagnostics = createDiagnostics({ root: $("#diagnostics") });
   const exporter = createExport({ root: $("#export-body"), nativeFunction });
+  const snapshots = createSnapshots({ root: $("#snapshots-body"), nativeFunction });
   const view = createView3D({
     container: $("#view3d"),
     nativeFunction,
@@ -80,8 +82,9 @@ async function boot() {
     controls.setGeneric(!!status.generic);
     exporter.setStatus(status);
   });
+  bridge.onEvent("snapshots", (payload) => snapshots.update(payload));
 
-  // The host answers with its current geometry, status, diagnostics and IR.
+  // The host answers with its current geometry, status, diagnostics, IR and snapshot status.
   Promise.resolve(nativeFunction("requestState")({})).catch((err) => console.error("Boxwright: requestState failed", err));
 }
 
