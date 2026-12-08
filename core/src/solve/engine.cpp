@@ -539,6 +539,12 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         return out;
     };
 
+    // Exterior edge sums (MODEL §8.4, §8.5). The capsule quadrature enters them in the time domain, so each exterior driver and
+    // each back-face patch is deposited once per render, on its first L3 miss. Every aliasing pass then only folds and transforms
+    // the sum (EdgeDiffractionSum::spectra). Their inputs (driver centres, slanted outline, opening patches, quadrature, pose)
+    // do not depend on nfft, so one set serves the whole aliasing loop.
+    std::vector<std::unique_ptr<radiation::EdgeDiffractionSum>> frontSums;  // one per driver
+    std::vector<std::unique_ptr<radiation::EdgeDiffractionSum>> rearSums;   // one per back-face opening patch
     int singularBins = 0;
     for (;;) {
         FrequencyGrid grid{fs, nfft};
@@ -625,6 +631,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             if (!radHit) {
                 auto radAll = std::make_shared<Impl::Radiation>();
                 radAll->drivers.resize(Nd);
+                frontSums.resize(static_cast<std::size_t>(Nd));
                 auto* radv = &radAll->drivers;
                 // Reference plane (MODEL §10): local z → cabinet z is z_cab = z_local − baffleFrontZ (micPoseNow).
                 const mic::Pose pose = micPoseNow();
@@ -841,18 +848,25 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                         dr.apertureMic[m] = spectra.output[m];
                     dr.diffractionMic.assign(K, cplx{});
                     if (cfg.model.enableDiffraction) {
-                        for (std::size_t q = 0; q < fps.size(); ++q) {
-                            std::vector<cplx> pd, gd;
-                            // The source is the driver's centre on the front face (its outer centre C; z = 0 for a planar baffle). The
-                            // edges are the box's front edges (§8.4) for a planar cabinet and the front outline of §5.6.6(b) for the
-                            // slanted one. The grazing weight is the planar piston directivity that §8.4 states for every driver.
-                            if (slanted)
-                                radiation::frontEdgeDiffraction(slantEdges, fi.C, gi.apertureRadius, fps[q], grid, air, pd, gd);
-                            else
-                                radiation::frontEdgeDiffraction(box, fi.C, gi.apertureRadius, fps[q], grid, air, pd, gd);
-                            for (std::size_t k = 0; k < K; ++k)
-                                dr.diffractionMic[k] += fw[q] * (alpha * pd[k] + (1.0 - alpha) * gd[k]);
+                        // Σ_q w_q (α p_q + (1−α) g_q) (MODEL §10), taken in the time domain: this driver's sum holds every capsule
+                        // point with its weight and is deposited once per render (frontSums). The source is the driver's centre on the
+                        // front face (its outer centre C; z = 0 for a planar baffle). The edges are the box's front edges (§8.4) for a
+                        // planar cabinet and the front outline of §5.6.6(b) for the slanted one. The grazing weight is the planar piston
+                        // directivity that §8.4 states for every driver; spectra() applies it once per bin, not once per point.
+                        auto& sum = frontSums[static_cast<std::size_t>(i)];
+                        if (!sum) {
+                            sum = std::make_unique<radiation::EdgeDiffractionSum>(fs, air);
+                            for (std::size_t q = 0; q < fps.size(); ++q) {
+                                if (slanted)
+                                    sum->addFrontEdges(slantEdges, fi.C, fps[q], fw[q]);
+                                else
+                                    sum->addFrontBox(box, fi.C, fps[q], fw[q]);
+                            }
                         }
+                        std::vector<cplx> pd, gd;
+                        sum->spectra(grid, gi.apertureRadius, pd, gd);
+                        for (std::size_t k = 0; k < K; ++k)
+                            dr.diffractionMic[k] = alpha * pd[k] + (1.0 - alpha) * gd[k];
                     }
                 }
                 // Rear radiation (open / half-open), MODEL §8.5.
@@ -860,14 +874,20 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 if (openBack) {
                     const auto& patches = cav.openingPatches();
                     rr->patchMic.assign(P, std::vector<cplx>(K, cplx{}));
+                    rearSums.resize(static_cast<std::size_t>(P));
                     for (int p = 0; p < P; ++p) {
-                        for (const auto& qp : quad) {
-                            radiation::FieldPoint fp{qp.position, pose.axis};
-                            std::vector<cplx> pd, gd;
-                            radiation::rearToFrontDiffraction(box, patches[p].centre, fp, grid, air, pd, gd);
-                            for (std::size_t k = 0; k < K; ++k)
-                                rr->patchMic[p][k] += qp.weight * (alpha * pd[k] + (1.0 - alpha) * gd[k]);
+                        // Σ_q w_q (α p_q + (1−α) g_q) per patch, summed in the time domain (MODEL §8.5, §10). A point source on the back
+                        // face has no piston directivity, so the spectra are taken with apertureRadius 0.
+                        auto& sum = rearSums[static_cast<std::size_t>(p)];
+                        if (!sum) {
+                            sum = std::make_unique<radiation::EdgeDiffractionSum>(fs, air);
+                            for (const auto& qp : quad)
+                                sum->addRear(box, patches[p].centre, radiation::FieldPoint{qp.position, pose.axis}, qp.weight);
                         }
+                        std::vector<cplx> pd, gd;
+                        sum->spectra(grid, 0.0, pd, gd);
+                        for (std::size_t k = 0; k < K; ++k)
+                            rr->patchMic[p][k] = alpha * pd[k] + (1.0 - alpha) * gd[k];
                     }
                 }
                 impl_->rad.put(radBase, nfft, radAll);
