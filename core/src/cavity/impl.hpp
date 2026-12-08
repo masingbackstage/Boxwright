@@ -22,7 +22,6 @@ inline constexpr double kNominalLiningHz = constants::kNominalLiningHz;
 inline constexpr double kSwitchMinHz = constants::kCavitySwitchMinHz;
 inline constexpr double kSwitchMaxHz = constants::kCavitySwitchMaxHz;
 inline constexpr double kSwitchModeCount = constants::kCavitySwitchModeCount;
-inline constexpr double kTruncationFactor = constants::kCavityTruncationFactor;
 // Lowest ω used by rearImpedance (rad/s): numerical guard, the lumped compliance 1/(jωC) is singular at DC.
 inline constexpr double kMinOmega = kTwoPi * 0.01;
 } // namespace tuning
@@ -53,11 +52,9 @@ struct CavityModel::Impl {
     double ductLength = 0.0;            // t_b, m
     double ductRadius = 0.0;            // a_cut, m
 
-    // Frequencies (Hz). Closed boxes: modal weights (1 − r) and a causal continuum above f_switch/√2 (§5.4).
-    // Openings (§5.5): the port model below fBlend/√2, the diffuse load above fBlend·√2, log-linear blend between.
+    // Switch frequency (Hz). Every back type uses one construction (MODEL §5.4, §5.5): modal weights (1 − r) and a
+    // causal continuum above f_switch/√2 over every port, drivers and opening patches. There is no blend.
     double fSwitch = 0.0;
-    double fOpen = 0.0;                 // c/(4·max patch dimension); +∞ for a closed box
-    double fBlend = 0.0;                // min(fSwitch, fOpen) with openings, fSwitch otherwise
 
     // Losses (MODEL §5.3). Lining is uniform over every wall with fraction `coverage`.
     bool lined = false;
@@ -69,7 +66,7 @@ struct CavityModel::Impl {
     std::vector<ModeInfo> modeInfo;
     std::vector<double> omegaN;         // ω_n, rad/s
     std::vector<double> lambdaN;        // Λ_n (MODEL §5.2)
-    // Modal weight of each retained mode: 1 − r(f_n) for a closed box (MODEL §5.4), 1 for openings. Index 0 is 1.
+    // Modal weight of each retained mode: 1 − r(f_n) (MODEL §5.4), every back type. Index 0 is 1.
     std::vector<double> modeWeight;
     int nModes1 = 0;                    // number of non-zero retained modes
 
@@ -83,16 +80,16 @@ struct CavityModel::Impl {
     std::vector<double> pairData;
     std::vector<double> psiBar;         // M×nPort mode means ψ̄_nj (index n·nPort + j), kept for the panel coupling (MODEL §9.2)
 
-    // Truncation residual mass M_res (MODEL §5.2), nDrv×nDrv, kg/m⁴ (Pa·s²/m³).
+    // Truncation residual mass M_res (MODEL §5.2, §5.5), nPort×nPort, kg/m⁴ (Pa·s²/m³).
     std::vector<double> resMass;
 
-    // Causal continuum above f_switch/√2 (MODEL §5.4), closed boxes with modes enabled.
-    //   Z_cont,ij(s) = Σ_k [p_k,ij·I0_k(s) + q_k,ij·I1_k(s)] + s·tail_ij,  with h = r·ρ linear on panel k.
-    bool closedCont = false;            // continuum active
+    // Causal continuum above f_switch/√2 (MODEL §5.4) over every port pair (§5.5), with modes enabled.
+    //   Z_cont,ab(s) = Σ_k [p_k,ab·I0_k(s) + q_k,ab·I1_k(s)] + s·tail_ab,  with h = r·ρ linear on panel k.
+    bool hasContinuum = false;          // continuum active (modes enabled, every back type)
     double omegaMax = 0.0;              // Ω_max = 2π·sampleRateHz, rad/s
     std::vector<double> contEdge;       // P+1 panel edges, rad/s (empty when the crossover lies above Ω_max)
     std::vector<double> contDecay;      // P panel damping δ_k, 1/s, at each panel's geometric centre
-    std::vector<double> contP, contQ;   // nPairs×P, index tri·P + k: h(ω') = p + q·ω' on panel k
+    std::vector<double> contP, contQ;   // nPairs×P, index k·nPairs + tri (panel-major: the pair loop is contiguous): h(ω') = p + q·ω' on panel k
     std::vector<double> contTail;       // nPairs: tail mass h(Ω_max)/Ω_max, kg/m⁴ (constant ρ above Ω_max)
     std::vector<double> contStatic;     // nPairs: ∫₀^∞ r ρ_ij/ω'² dω' including the tail, kg/m⁴ (residual)
 
@@ -118,32 +115,32 @@ struct CavityModel::Impl {
     // lining at the nominal frequency instead.
     double decay(int nx, int ny, int nz, double frequency) const;
 
-    // Blend weight t ∈ [0,1]: 0 = modal/port model, 1 = diffuse load (MODEL §5.4), log-linear in f.
-    double blendWeight(double f) const;
-
     // Port-indexed admittance-free matrix G (NP×NP, row-major): modal Green's function with the n = 0 term
-    // on the net volume and the driver truncation residual (MODEL §5.2, §5.5). Symmetric by construction.
+    // on the net volume and the truncation residual (MODEL §5.2, §5.5). Symmetric by construction.
     void portMatrix(double omega, std::vector<cplx>& G) const;
 
+    // Full port matrix (NP×NP): portMatrix plus the causal continuum over every port pair (MODEL §5.4, §5.5).
+    void fullPortMatrix(double omega, std::vector<cplx>& G) const;
+
     // Patch transfer X = (G_pp + Z_rad)⁻¹ G_pd (nPatch×nDrv): outward patch volume velocity per unit
-    // driver volume velocity (MODEL §5.5). `G` is the port matrix from portMatrix at the same ω.
+    // driver volume velocity (MODEL §5.5). `G` is the full port matrix from fullPortMatrix at the same ω.
     // Returns false if the patch system is singular.
     bool patchTransfer(double omega, const std::vector<cplx>& G, std::vector<cplx>& X) const;
 
-    // Driver cavity impedance matrix (nDrv×nDrv) of the modal or port model, before any duct.
-    void modalCavity(double omega, std::vector<cplx>& Z) const;
-
-    // Diffuse-field rear load (MODEL §5.4) for the drivers, including the duct mass for front-loaded ones.
-    void diffuseDrivers(double omega, std::vector<cplx>& Z) const;
+    // Driver rear impedance (nDrv×nDrv) before the duct: G itself for a closed box, otherwise its Schur complement
+    // over the opening patches (MODEL §5.5).
+    // Xout (optional) receives the patch transfer of this port network: zero if the patch system is singular, empty for a
+    // closed box. The engine caches it with Z^rear (MODEL §5.5); nullptr gives the driver impedance alone.
+    void modalCavity(double omega, std::vector<cplx>& Z, std::vector<cplx>* Xout) const;
 
     // Transforms the cavity impedance seen at the inner baffle face into the impedance at the cone rear
     // faces through the front-loaded duct two-ports (MODEL §4.3). In place.
     void applyDucts(double omega, std::vector<cplx>& Z) const;
 
-    // Diffuse resistances ρ_ij(f) = (2/π)·Re Z^diff_ij(f) for every pair (tri index), Pa·s/m³ (MODEL §5.4).
+    // Diffuse resistances ρ_ab(f) = (2/π)·Re Z^diff_ab(f) for every port pair (tri index), Pa·s/m³ (MODEL §5.4, §5.5).
     void diffuseResistances(double f, std::vector<double>& rho) const;
 
-    // Adds the causal continuum to Z (closed boxes, before the duct two-ports; MODEL §5.4).
+    // Adds the causal continuum to the NP×NP port matrix Z (MODEL §5.4, §5.5).
     void addContinuum(double omega, std::vector<cplx>& Z) const;
 
     // Crossover weight r(f) = clamp(0.5 + log2(f/f_switch), 0, 1), linear in log f over one octave (MODEL §5.4).

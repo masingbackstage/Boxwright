@@ -1,9 +1,7 @@
 // Built-in cabinet presets (presets.hpp, presets/cabinets/): each one validates, loads from its JSON file, round-trips
 // through JSON, and is checked against MODEL §16 test 6 at the four rates. The test 6 cases apply the criteria of
-// test_engine_validation.cpp to every preset, with the same baffle-plane mic at 1 m and the bulk delay kept. The three
-// open and half-open presets fail it (MODEL §15 item 13) and are tagged [!shouldfail], with the measured numbers in the
-// comment above them, so the run records the discrepancy without loosening the criteria. A case that starts to pass is
-// reported as a failure: then drop its tag.
+// test_engine_validation.cpp to every preset, with the same baffle-plane mic at 1 m and the bulk delay kept. Every preset
+// passes, the open and half-open ones since the causal port network of MODEL §5.5.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -198,25 +196,21 @@ TEST_CASE("test 6: generic-1x12-closed passes at the four rates", "[validation][
     checkTest6(presetById("generic-1x12-closed"));
 }
 
-// Known failures. Each case is tagged [!shouldfail], the convention of commit 8ff42f8, with its measured numbers below. The
-// numbers are at 44.1 / 48 / 88.2 / 96 kHz. The limits are -60 dB (pre-onset) and -80 dB (tail residual), and they are unchanged.
-//
-// Open and half-open backs fail on pre-onset energy at every rate. MODEL §15 item 13 names the cause: above f_open the patch
-// model and the statistical rear emission are joined by a real-weight blend in omega, which is not causal, and that blend shows
-// as pre-onset energy in open and half-open IRs. Their tail residual is also above -80 dB, and it is almost the same at every
-// rate. A window effect would change with the rate, so this is not that. The cause of the tail is not established.
-//   generic-1x12-open-combo:      pre-onset -57.9 / -55.3 / -47.1 / -46.9 dB; tail residual -67.3 / -67.3 / -67.3 / -67.3 dB
-//   generic-2x12-open-combo:      pre-onset -45.6 / -45.6 / -41.8 / -40.9 dB; tail residual -56.5 / -56.5 / -56.4 / -56.4 dB
-//   generic-2x12-half-open-combo: pre-onset -44.9 / -44.9 / -40.8 / -39.9 dB; tail residual -53.6 / -53.6 / -53.5 / -53.5 dB
-TEST_CASE("test 6: generic-1x12-open-combo (known failure, MODEL 15 item 13)", "[validation][test6][cabinet][!shouldfail]") {
+// Open and half-open backs. Before the causal port network of MODEL §5.5 (phase 4B) these failed on pre-onset energy at every
+// rate: a real-weight blend in omega joined the patch model and a statistical rear emission. Measured then, at 44.1 / 48 /
+// 88.2 / 96 kHz: pre-onset -57.9 / -55.3 / -47.1 / -46.9 dB (1x12 open), -45.6 / -45.6 / -41.8 / -40.9 dB (2x12 open),
+// -44.9 / -44.9 / -40.8 / -39.9 dB (2x12 half-open); tail residual -67, -56 and -54 dB. With the blend removed, measured
+// on the merge: pre-onset -86.4 / -84.7 / -77.1 / -76.0, -82.3 / -80.8 / -73.5 / -72.5 and -82.0 / -80.5 / -73.0 / -71.9 dB;
+// tail residual -93.0 to -94.6 dB (open) and -83.5 to -87.5 dB (half-open). The limits are unchanged.
+TEST_CASE("test 6: generic-1x12-open-combo passes at the four rates", "[validation][test6][cabinet]") {
     checkTest6(presetById("generic-1x12-open-combo"));
 }
 
-TEST_CASE("test 6: generic-2x12-open-combo (known failure, MODEL 15 item 13)", "[validation][test6][cabinet][!shouldfail]") {
+TEST_CASE("test 6: generic-2x12-open-combo passes at the four rates", "[validation][test6][cabinet]") {
     checkTest6(presetById("generic-2x12-open-combo"));
 }
 
-TEST_CASE("test 6: generic-2x12-half-open-combo (known failure, MODEL 15 item 13)", "[validation][test6][cabinet][!shouldfail]") {
+TEST_CASE("test 6: generic-2x12-half-open-combo passes at the four rates", "[validation][test6][cabinet]") {
     checkTest6(presetById("generic-2x12-half-open-combo"));
 }
 

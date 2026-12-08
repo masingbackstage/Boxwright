@@ -84,10 +84,4 @@ double CavityModel::Impl::decay(int nx, int ny, int nz, double frequency) const 
     return air.c / (2.0 * lambda * geo.Vbox) * beta * (areaX + areaY + areaZ);
 }
 
-double CavityModel::Impl::blendWeight(double f) const {
-    // Log-linear blend over [fBlend/√2, fBlend·√2] (MODEL §5.4): t = 0.5 + log₂(f/fBlend), clamped.
-    const double t = 0.5 + std::log2(f / fBlend);
-    return std::clamp(t, 0.0, 1.0);
-}
-
 } // namespace bw::cavity

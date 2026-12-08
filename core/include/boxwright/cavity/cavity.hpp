@@ -70,14 +70,21 @@ public:
 
     // Acoustic impedance matrix seen by the drivers' REAR faces (N×N, row-major), Pa·s/m³:
     //   p_i = Σ_j Z_ij U_j,  U_j = volume velocity pushed INTO the cavity by driver j's rear face.
-    // Closed box (MODEL §5.2, §5.4): modal sum with weights (1 − r) below √2·f_switch, residual mass, and a
-    // causal continuum above f_switch/√2 (the diffuse load, weighted by r). With enableModes = false: n = 0 plus
-    // the full piston residual only. Open/half-open backs (MODEL §5.5): the port model with the opening patches
-    // eliminated, blended log-linearly to the diffuse load (not yet causal, §15).
+    // Every back type (MODEL §5.4, §5.5): modal sum with weights (1 − r), residual mass, and a causal continuum above
+    // f_switch/√2 (the diffuse load, weighted by r), over the drivers and, for open/half-open backs, the opening
+    // patches. The patches are eliminated by a Schur complement; there is no blend. With enableModes = false: n = 0
+    // plus the full piston residual only.
     // For drivers whose effective mounting is FrontLoaded, a plane-wave duct of length t_b and radius
     // a_cut (the cutout) sits between the cone's rear face and the cavity (MODEL §4.3); it is included
     // here, so Z_ii is the impedance at the cone's rear face.
     void rearImpedance(double omega, std::vector<cplx>& Z) const;
+    // The same, and for open/half-open backs also the patch transfer X = (G_pp + Z_rad)⁻¹ G_pd at the same ω (nPatch×N,
+    // row-major, MODEL §5.5), from one port-matrix evaluation. X is empty for a closed box and zero where the patch system
+    // is singular (no flow through the openings, as in openingVelocities).
+    void rearImpedance(double omega, std::vector<cplx>& Z, std::vector<cplx>& X) const;
+    // Outward patch volume velocities U_patch = X·U_drv (MODEL §5.5) for a transfer X from rearImpedance at the same ω.
+    // X points to nPatch×N values and U holds the N driver volume velocities. Upatch is empty for a closed box.
+    void patchVelocities(const cplx* X, const std::vector<cplx>& U, std::vector<cplx>& Upatch) const;
 
     // Open/half-open only: outward volume velocities of the opening patches for given driver rear
     // volume velocities U (N), at ω. Empty for closed boxes.
@@ -93,9 +100,12 @@ public:
     // G_n = (ρc²/V_box)·w_n/Λ_n with w_n = jω·w_mode/(ω_n² − ω² + 2jδ_nω) (MODEL §5.2–§5.4).
     void modalGreen(double omega, double fMaxHz, std::vector<cplx>& G) const;
     // Rear impedance with the wall mouth correction ΔZ (N×N row-major; empty means none) added at the mouth: after the
-    // continuum, before the duct two-port and the opening blend (MODEL §9.2). With ΔZ empty or zero the result is
-    // exactly rearImpedance(). Throws std::invalid_argument if ΔZ is non-empty and not N×N.
+    // continuum and the Schur elimination of the opening patches, before the duct two-port (MODEL §9.2, §5.5). With ΔZ
+    // empty or zero the result is exactly rearImpedance(). Throws std::invalid_argument if ΔZ is non-empty and not N×N.
     void rearImpedanceWithMouthCorrection(double omega, const std::vector<cplx>& dZ, std::vector<cplx>& Z) const;
+    // The same, and the patch transfer X of the same evaluation, as rearImpedance(ω, Z, X) gives it (additive, MODEL §5.5).
+    void rearImpedanceWithMouthCorrection(double omega, const std::vector<cplx>& dZ, std::vector<cplx>& Z,
+                                          std::vector<cplx>& X) const;
     // Mouth volume velocities U (N) driven by the cone back volume velocities Q (N): U = (C_d Z_mouth + D_d)⁻¹(−Q) with
     // the duct coefficients of §4.3 and Z_mouth as above (MODEL §9.2). Rear-loaded drivers give U = −Q.
     void mouthVolumeVelocities(double omega, const std::vector<cplx>& dZ, const std::vector<cplx>& Q,

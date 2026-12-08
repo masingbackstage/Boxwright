@@ -103,33 +103,25 @@ void CavityModel::modalGreen(double omega, double fMaxHz, std::vector<cplx>& G) 
 
 void CavityModel::rearImpedanceWithMouthCorrection(double omega, const std::vector<cplx>& dZ,
                                                    std::vector<cplx>& Z) const {
+    std::vector<cplx> X;
+    rearImpedanceWithMouthCorrection(omega, dZ, Z, X);
+}
+
+void CavityModel::rearImpedanceWithMouthCorrection(double omega, const std::vector<cplx>& dZ, std::vector<cplx>& Z,
+                                                   std::vector<cplx>& X) const {
     const Impl& s = *impl_;
     const int N = s.nDrv;
     Z.assign(static_cast<std::size_t>(N) * N, cplx{});
+    X.clear();
     if (N == 0) return;
     const double w = std::max(omega, tuning::kMinOmega);
-    if (s.nPatch == 0) {
-        // Closed box: modal sum, residual, continuum (rearImpedance), then the mouth correction, then the duct.
-        s.modalCavity(w, Z);
-        if (s.closedCont) s.addContinuum(w, Z);
-        addMouthCorrection(Z, dZ);
-        s.applyDucts(w, Z);
-        return;
-    }
-    // Open/half-open back: the port model's driver block takes ΔZ before the duct and the opening blend (MODEL §5.5).
-    const double t = s.blendWeight(w / kTwoPi);
-    std::vector<cplx> zModal, zDiffuse;
-    if (t < 1.0) {
-        s.modalCavity(w, zModal);
-        addMouthCorrection(zModal, dZ);
-        s.applyDucts(w, zModal);
-    }
-    if (t > 0.0) s.diffuseDrivers(w, zDiffuse);
-    for (std::size_t k = 0; k < Z.size(); ++k) {
-        if (t <= 0.0) Z[k] = zModal[k];
-        else if (t >= 1.0) Z[k] = zDiffuse[k];
-        else Z[k] = (1.0 - t) * zModal[k] + t * zDiffuse[k];
-    }
+    // Every back type (MODEL §5.4, §5.5, §9.2): the port network with its continuum, the opening patches eliminated by the
+    // Schur complement (none for a closed box), then the mouth correction ΔZ on the driver block, then the duct two-ports.
+    // The walls couple through the closed-box modes at the driver ports only (§15), so ΔZ does not enter the patch block
+    // and X is the network's own patch transfer. There is no blend, so the result stays causal (§5.5).
+    s.modalCavity(w, Z, &X);
+    addMouthCorrection(Z, dZ);
+    s.applyDucts(w, Z);
 }
 
 void CavityModel::mouthVolumeVelocities(double omega, const std::vector<cplx>& dZ, const std::vector<cplx>& Q,
@@ -140,30 +132,20 @@ void CavityModel::mouthVolumeVelocities(double omega, const std::vector<cplx>& d
     U.assign(n, cplx{});
     if (N == 0 || Q.size() < n) return;
     const double w = std::max(omega, tuning::kMinOmega);
-    const double t = s.nPatch == 0 ? 0.0 : s.blendWeight(w / kTwoPi);  // openings only (MODEL §5.5)
-    std::vector<cplx> uModal(n, cplx{});
-    if (t < 1.0) {
-        std::vector<cplx> Zm;  // mouth impedance before the duct, as rearImpedanceWithMouthCorrection() forms it
-        s.modalCavity(w, Zm);
-        if (s.closedCont) s.addContinuum(w, Zm);
-        addMouthCorrection(Zm, dZ);
-        std::vector<cplx> C, D;
-        ductCoefficients(s, w, C, D);
-        // M2 = C·Z_mouth + D (MODEL §4.3, §9.2); U_modal = M2⁻¹(−Q). The duct already forms this inverse in applyDucts().
-        std::vector<cplx> M2(n * n, cplx{});
+    std::vector<cplx> Zm;  // mouth impedance before the duct, as rearImpedanceWithMouthCorrection() forms it
+    s.modalCavity(w, Zm, nullptr);
+    addMouthCorrection(Zm, dZ);
+    std::vector<cplx> C, D;
+    ductCoefficients(s, w, C, D);
+    // M2 = C·Z_mouth + D (MODEL §4.3, §9.2); U = M2⁻¹(−Q). The duct already forms this inverse in applyDucts().
+    std::vector<cplx> M2(n * n, cplx{});
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) M2[i * n + j] = C[i] * Zm[i * n + j] + (i == j ? D[i] : cplx{});
+    if (linalg::invert(M2, N)) {
         for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t j = 0; j < n; ++j)
-                M2[i * n + j] = C[i] * Zm[i * n + j] + (i == j ? D[i] : cplx{});
-        if (linalg::invert(M2, N)) {
-            for (std::size_t i = 0; i < n; ++i)
-                for (std::size_t j = 0; j < n; ++j) uModal[i] += M2[i * n + j] * (-Q[j]);
-        } else {
-            for (std::size_t i = 0; i < n; ++i) uModal[i] = -Q[i];  // singular duct: the cavity impedance is unchanged there too
-        }
-    }
-    for (std::size_t i = 0; i < n; ++i) {
-        const cplx diffuse = -Q[i];  // diffuse drivers carry no duct (rearImpedance)
-        U[i] = t >= 1.0 ? diffuse : (t <= 0.0 ? uModal[i] : (1.0 - t) * uModal[i] + t * diffuse);
+            for (std::size_t j = 0; j < n; ++j) U[i] += M2[i * n + j] * (-Q[j]);
+    } else {
+        for (std::size_t i = 0; i < n; ++i) U[i] = -Q[i];  // singular duct: the cavity impedance is unchanged there too
     }
 }
 

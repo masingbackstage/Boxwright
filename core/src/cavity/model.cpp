@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -18,13 +17,14 @@ double normOf(int nx, int ny, int nz) {
     return (nx == 0 ? 1.0 : 0.5) * (ny == 0 ? 1.0 : 0.5) * (nz == 0 ? 1.0 : 0.5);
 }
 
-// Continuum tables (MODEL §5.4), closed boxes only. Edges e_k lie on a 1/3-octave grid from ω_lo = 2π f_s/√2, where
-// r = 0, to Ω_max = 2π f_sample. Within each panel h = r·ρ_ij is linear in ω'. The Lorentzian kernel integrates in
-// closed form over a linear panel (atan and log), so the continuum is an analytic function of s: causal by
-// construction, with no quadrature nodes that depend on the bin frequency.
+// Continuum tables (MODEL §5.4, §5.5), every back type, over every port pair (drivers and opening patches). Edges e_k
+// lie on a 1/3-octave grid from ω_lo = 2π f_s/√2, where r = 0, to Ω_max = 2π f_sample. Within each panel h = r·ρ_ab is
+// linear in ω'. The Lorentzian kernel integrates in closed form over a linear panel (atan and log), so the continuum is
+// an analytic function of s: causal by construction, with no quadrature nodes that depend on the bin frequency.
 void buildContinuum(CavityModel::Impl& s, double sampleRateHz) {
     if (!(sampleRateHz > 0.0)) throw std::invalid_argument("cavity: sample rate must be positive");
-    const std::size_t npairs = static_cast<std::size_t>(s.nDrv) * (s.nDrv + 1) / 2;
+    const std::size_t NP = static_cast<std::size_t>(s.nPort);
+    const std::size_t npairs = NP * (NP + 1) / 2;
     const double perOct = constants::kContinuumPanelsPerOctave;
     const double e0 = kTwoPi * s.fSwitch / std::sqrt(2.0);  // r = 0 at and below f_s/√2 (MODEL §5.4)
     const double omegaMax = kTwoPi * sampleRateHz;
@@ -41,7 +41,7 @@ void buildContinuum(CavityModel::Impl& s, double sampleRateHz) {
     for (std::size_t k = 0; k < P; ++k) s.contEdge.push_back(e0 * std::exp2(static_cast<double>(k) / perOct));
     s.contEdge.push_back(omegaMax);
 
-    // h = r·ρ at every edge (ρ from the diffuse drivers, MODEL §5.4).
+    // h = r·ρ at every edge (ρ over every port pair, MODEL §5.4, §5.5).
     std::vector<std::vector<double>> h(P + 1, std::vector<double>(npairs, 0.0));
     std::vector<double> rho;
     for (std::size_t k = 0; k <= P; ++k) {
@@ -51,10 +51,12 @@ void buildContinuum(CavityModel::Impl& s, double sampleRateHz) {
         for (std::size_t t = 0; t < npairs; ++t) h[k][t] = r * rho[t];
     }
 
-    // Panel damping δ_k = c·S·Re β/V_box (MODEL §5.3, wall-averaged), at the geometric centre of the panel.
+    // Panel damping δ_k = c·S_w·Re β/V_box (MODEL §5.3, wall-averaged), at the geometric centre of the panel. S_w is the
+    // wall area: the opening is a port, not an absorbing wall, so its area is removed (§5.5).
+    const double sWall = s.geo.surfaceArea - s.openArea;
     for (std::size_t k = 0; k < P; ++k) {
         const double fMid = std::sqrt(s.contEdge[k] * s.contEdge[k + 1]) / kTwoPi;
-        const double dk = s.opt.enableLosses ? s.air.c * s.geo.surfaceArea * s.reBeta(fMid) / s.geo.Vbox : 0.0;
+        const double dk = s.opt.enableLosses ? s.air.c * sWall * s.reBeta(fMid) / s.geo.Vbox : 0.0;
         s.contDecay.push_back(std::max(dk, constants::kContinuumDampingFloorRel * kTwoPi * fMid));
     }
 
@@ -67,8 +69,8 @@ void buildContinuum(CavityModel::Impl& s, double sampleRateHz) {
             const double eLo = s.contEdge[k], eHi = s.contEdge[k + 1];
             const double q = (h[k + 1][t] - h[k][t]) / (eHi - eLo);
             const double p = h[k][t] - q * eLo;
-            s.contP[t * P + k] = p;
-            s.contQ[t * P + k] = q;
+            s.contP[k * npairs + t] = p;
+            s.contQ[k * npairs + t] = q;
             // ∫_lo^hi (p + q·ω')/ω'² dω' = p(1/lo − 1/hi) + q·ln(hi/lo).
             stat += p * (1.0 / eLo - 1.0 / eHi) + q * std::log(eHi / eLo);
         }
@@ -167,7 +169,7 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
                 std::hypot(s.patchX[p] - s.patchX[q], s.patchY[p] - s.patchY[q]);
     s.nPort = N + P;
 
-    // ---- Switch frequency and blend (MODEL §5.4, §5.5) ---------------------------------------------
+    // ---- Switch frequency (MODEL §5.4) -------------------------------------------------------------
     if (opt.switchHz > 0.0) {
         s.fSwitch = opt.switchHz;
     } else {
@@ -175,15 +177,11 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
         const double fModal = std::cbrt(tuning::kSwitchModeCount * 3.0 * c0 * c0 * c0 / (4.0 * kPi * g.Vbox));
         s.fSwitch = std::clamp(fModal, tuning::kSwitchMinHz, tuning::kSwitchMaxHz);
     }
-    s.fOpen = P > 0 ? c0 / (4.0 * std::max(s.patchW, s.patchH))
-                    : std::numeric_limits<double>::infinity();
-    s.fBlend = P > 0 ? std::min(s.fSwitch, s.fOpen) : s.fSwitch;
-
-    // ---- Retained modes (MODEL §5.2) ---------------------------------------------------------------
-    // Closed box (MODEL §5.2, §5.4): modes above √2·f_switch carry no modal weight (r = 1 there), so they are not
-    // retained and the continuum takes over. Openings keep the 2·f_switch truncation of the port model (§5.5).
-    s.closedCont = s.nPatch == 0 && opt.enableModes;
-    const double fTrunc = s.nPatch == 0 ? std::sqrt(2.0) * s.fSwitch : tuning::kTruncationFactor * s.fSwitch;
+    // ---- Retained modes (MODEL §5.2, §5.4) ---------------------------------------------------------
+    // Modes above √2·f_switch carry no modal weight (r = 1 there), so they are not retained and the continuum takes
+    // over. The same for every back type: openings are ports of the same network (§5.5), not a separate model.
+    s.hasContinuum = opt.enableModes;
+    const double fTrunc = std::sqrt(2.0) * s.fSwitch;
     std::vector<ModeIndex> cand;
     if (opt.enableModes) cand = enumerateModes(g.Lx, g.Ly, g.Lz, c0, fTrunc);
     else cand.push_back(ModeIndex{});  // (0,0,0) only: lumped compliance (test 1a)
@@ -197,7 +195,7 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
                                       s.decay(m.nx, m.ny, m.nz, m.frequency)});
         s.omegaN.push_back(kTwoPi * m.frequency);
         s.lambdaN.push_back(normOf(m.nx, m.ny, m.nz));
-        s.modeWeight.push_back(s.nPatch == 0 ? 1.0 - s.crossoverWeight(m.frequency) : 1.0);
+        s.modeWeight.push_back(1.0 - s.crossoverWeight(m.frequency));
     }
     for (int n = 1; n < M; ++n) {  // contiguous per-mode constants for the modal sums (index n−1)
         s.modeWn2.push_back(s.omegaN[n] * s.omegaN[n]);
@@ -245,14 +243,14 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
         }
     }
 
-    if (s.closedCont) buildContinuum(s, opt.sampleRateHz);
+    if (s.hasContinuum) buildContinuum(s, opt.sampleRateHz);
 
-    // Truncation residual mass M_res (MODEL §5.2) for every port pair on the SAME wall: the modes above f_trunc
-    // add, at low frequency, the local near-field (half-space) mass of each port minus the part the kept modes
-    // already represent. Drivers (baffle) and opening patches (back panel) both get it: the patch's outside
-    // radiation impedance (§5.5) does not contain the cavity-side near field. Self term: low-frequency mass of a
-    // baffled piston 8ρ/(3π²a), with the equal-area radius for a rectangular patch; mutual: ρ/(2πd). Pairs on
-    // opposite walls (driver–patch, separated by L_z) converge in the kept modal sum and get none.
+    // Truncation residual mass M_res (MODEL §5.2, §5.5) for every port pair: the modes above f_trunc add, at low
+    // frequency, the local near-field (half-space) mass of each port minus the part the kept modes and the continuum
+    // already represent. Drivers (baffle) and opening patches (back panel) both get it: the patch's outside radiation
+    // impedance (§5.5) does not contain the cavity-side near field. Self term: low-frequency mass of a baffled piston
+    // 8ρ/(3π²a), with the equal-area radius for a rectangular patch; mutual: ρ/(2πd), where for a driver and a patch
+    // on opposite walls d is the 3-D distance across the cavity (L_z between the two planes).
     const int NPt = s.nPort;
     s.resMass.assign(static_cast<std::size_t>(NPt) * NPt, 0.0);
     const double kV = rc2 / g.Vbox;  // ρc²/V with the modal volume V = V_box
@@ -260,7 +258,6 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
     for (int i = 0; i < NPt; ++i) {
         for (int j = i; j < NPt; ++j) {
             const bool di = i < N, dj = j < N;
-            if (di != dj) continue;  // opposite walls
             const std::size_t t = s.tri(i, j);
             double S = 0.0;  // (ρc²/V) Σ_{n≠0 kept} w_n ψ̄_i ψ̄_j / (Λ_n ω_n²), w_n = modal weight (MODEL §5.4)
             for (int n = 1; n < M; ++n)
@@ -268,13 +265,20 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
                      (s.omegaN[n] * s.omegaN[n]);
             S *= kV;
             // Continuum static mass ∫ r ρ/ω'² dω' including the tail (MODEL §5.4 residual); zero without it.
-            if (s.closedCont) S += s.contStatic[t];
+            if (s.hasContinuum) S += s.contStatic[t];
             double mres = 0.0;
             if (i == j) {
                 mres = std::max(0.0, 8.0 * rho / (3.0 * kPi * kPi * (di ? s.drvA : patchA)) - S);
             } else {
-                const double d = di ? s.drvDist[static_cast<std::size_t>(i) * N + j]
-                                    : s.patchDist[static_cast<std::size_t>(i - N) * s.nPatch + (j - N)];
+                double d = 0.0;
+                if (di && dj) {
+                    d = s.drvDist[static_cast<std::size_t>(i) * N + j];
+                } else if (!di && !dj) {
+                    d = s.patchDist[static_cast<std::size_t>(i - N) * s.nPatch + (j - N)];
+                } else {  // driver i on the baffle (z' = 0), patch j on the back panel (z' = L_z)
+                    const double dx = s.drvX[i] - s.patchX[j - N], dy = s.drvY[i] - s.patchY[j - N];
+                    d = std::sqrt(dx * dx + dy * dy + g.Lz * g.Lz);
+                }
                 if (d > 0.0) mres = std::max(0.0, rho / (2.0 * kPi * d) - S);
             }
             s.resMass[static_cast<std::size_t>(i) * NPt + j] = mres;
