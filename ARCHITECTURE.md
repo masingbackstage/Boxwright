@@ -108,7 +108,7 @@ Own convolver instead of `juce::dsp::Convolution`, because offline bounces must 
 
 ### 4.4 Sample rate and offline rendering
 
-- `prepareToPlay(rate)`: if the rate changed, generate synchronously on the calling thread (not the audio thread) and install without crossfade.
+- `prepareToPlay(rate)`: never waits for the engine (a host stalls while it runs, and a cold build at 96 kHz takes many seconds; pluginval times out at 30 s). If the worker's cache holds the IR for the request it is queued at once; otherwise the request goes to the worker ahead of the build spacing, a running build of another configuration is cancelled (`IrEngine::setCancelFlag`, stops at the next stage boundary), and the wet path is silent until the IR is installed with its fade-in.
 - **Offline** (`isNonRealtime()`): at the start of each block, if the parameter generation differs from the installed IR's generation, the audio thread computes the IR synchronously (allowed: non-realtime) and starts the crossfade from this block. Results depend only on the parameter values at block boundaries → deterministic bounces.
 
 ### 4.5 UI

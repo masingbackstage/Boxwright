@@ -1,7 +1,9 @@
 #pragma once
 // Public entry point of the physics core (ARCHITECTURE.md §2).
+#include <atomic>
 #include <complex>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "boxwright/config/cabinet_config.hpp"
@@ -46,6 +48,11 @@ struct IrResult {
     uint64_t configHash = 0;           // hash of (config, spec)
 };
 
+// Thrown by IrEngine::generate when its cancel flag is set (IrEngine::setCancelFlag). Not an error of the configuration.
+struct GenerationCancelled : std::runtime_error {
+    GenerationCancelled() : std::runtime_error("IR generation cancelled") {}
+};
+
 uint64_t hashConfig(const CabinetConfig& c, const RenderSpec& spec);
 
 class IrEngine {
@@ -57,6 +64,11 @@ public:
 
     // Deterministic: identical (config, spec) → bit-identical ir on the same build/machine.
     IrResult generate(const CabinetConfig& config, const RenderSpec& spec);
+    // Optional cancellation (additive). While *flag is true, generate() throws GenerationCancelled at the next stage
+    // boundary. Every cache layer stores whole results before that check, so a cancelled call leaves the caches valid
+    // and a later generate() is bit-identical to a cold one (MODEL §11.5). nullptr (the default) disables it. The flag
+    // must outlive every generate() that may read it.
+    void setCancelFlag(const std::atomic<bool>* flag) noexcept;
 
     // Low-level access for tests/diagnostics: the complex mic response H(f) per volt on the final grid.
     std::vector<std::complex<double>> lastSpectrum() const;

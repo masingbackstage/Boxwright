@@ -101,8 +101,11 @@ void BoxwrightProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     worker_->prepareChannels(layout);
     offlineWorker_->prepareChannels(layout);
 
-    // The IR is built here, not left to the worker, so the first processed block already has it (PARAMS.md §3: the last valid
-    // IR is kept). An invalid configuration at prepare time falls back to the last valid one, re-made at the new rate.
+    // The IR for the new rate is requested here, ahead of the worker's build spacing. prepareToPlay does not wait for it: a host
+    // stalls while prepareToPlay runs, and a cold build takes seconds (more at 96 kHz). When the worker's cache already holds it
+    // (the host re-prepares at the same rate), it is queued at once and the first block installs it; otherwise the wet signal is
+    // silent until the background build installs the IR with its fade-in (ARCHITECTURE.md §4.3). An invalid configuration at
+    // prepare time falls back to the last valid one, re-made at the new rate (PARAMS.md §3: the last valid IR is kept).
     const RenderRequest request = buildRequest(sampleRate);
     const bool offline = isNonRealtime();
     std::optional<RenderRequest> toBuild;
@@ -120,7 +123,9 @@ void BoxwrightProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
         }
         if (toBuild && !offline) submittedHash_ = toBuild->hash;
     }
-    if (toBuild && !offline) applyOutcome(worker_->buildNow(*toBuild));
+    if (toBuild && !offline) {
+        if (const auto outcome = worker_->schedule(*toBuild)) applyOutcome(*outcome);
+    }
     updateStatus();
 }
 

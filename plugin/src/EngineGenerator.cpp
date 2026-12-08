@@ -9,6 +9,7 @@ public:
     bw::IrResult generate(const bw::CabinetConfig& config, const bw::RenderSpec& spec) override {
         return engine_.generate(config, spec);
     }
+    void setCancelFlag(const std::atomic<bool>* flag) noexcept override { engine_.setCancelFlag(flag); }
 
 private:
     bw::IrEngine engine_;

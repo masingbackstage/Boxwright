@@ -6,7 +6,10 @@
 // every cache layer is still exercised.
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <vector>
 
 #include "boxwright/config/cabinet_config.hpp"
@@ -73,5 +76,46 @@ TEST_CASE("engine: warm caches give the bit-identical IR of a cold engine", "[en
         other.amp.outputResistance = 2.0;
         (void)e.generate(other, spec);
         CHECK(sameIr(e.generate(target, spec), ref));
+    }
+}
+
+TEST_CASE("engine: a cancelled generate throws and leaves the caches exact", "[engine][determinism][cancel]") {
+    const CabinetConfig target = smallConfig();
+    RenderSpec spec;
+    spec.irLength = 1024;
+
+    IrEngine cold;
+    const IrResult ref = cold.generate(target, spec);
+    REQUIRE(!ref.ir.empty());
+
+    SECTION("flag set before the call: stops at the first stage") {
+        IrEngine e;
+        std::atomic<bool> cancel{true};
+        e.setCancelFlag(&cancel);
+        CHECK_THROWS_AS(e.generate(target, spec), GenerationCancelled);
+        cancel = false;
+        CHECK(sameIr(e.generate(target, spec), ref));
+    }
+    SECTION("flag set while the call runs, at several points") {
+        // The stop point depends on timing; whichever stage it hits, the caches it leaves must give the cold engine's bits.
+        for (const int delayMs : {2, 10, 25, 50, 100}) {
+            IrEngine e;
+            std::atomic<bool> cancel{false};
+            e.setCancelFlag(&cancel);
+            std::thread trigger([&cancel, delayMs] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+                cancel = true;
+            });
+            bool threw = false;
+            try {
+                (void)e.generate(target, spec);
+            } catch (const GenerationCancelled&) {
+                threw = true;
+            }
+            trigger.join();
+            std::printf("[cancel] delay %d ms: %s\n", delayMs, threw ? "cancelled" : "finished first");
+            cancel = false;
+            CHECK(sameIr(e.generate(target, spec), ref));
+        }
     }
 }

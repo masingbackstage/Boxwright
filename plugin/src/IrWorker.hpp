@@ -2,8 +2,10 @@
 // IrWorker.hpp: turns the newest valid configuration into an IR off the audio thread and hands it to IrChannels
 // (ARCHITECTURE.md §4.2, PARAMS.md §3). Requests coalesce: a burst of edits costs one build. Builds start at least
 // kMinBuildSpacing apart, so the engine is never run in a tight loop. A finished IR is never dropped: when the audio
-// side's queue is full, it waits and is queued on a later poll. buildNow() and prepareChannels() are synchronous; they
-// are used by prepareToPlay and by the offline render, where the IR must be ready before the audio that needs it.
+// side's queue is full, it waits and is queued on a later poll. prepareChannels() and schedule() never wait for a build:
+// prepareToPlay uses them, and a host stalls while prepareToPlay runs (a cold build at 96 kHz takes many seconds).
+// buildNow() is synchronous; the offline render uses it, where the IR must be ready before the audio that needs it.
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -61,8 +63,15 @@ public:
     // The request must be valid.
     BuildOutcome buildNow(const RenderRequest& request);
 
-    // Synchronous. Prepares both convolver channels (dropping every queued and installed IR) and supersedes queued work.
+    // Prepares both convolver channels (dropping every queued and installed IR) and supersedes queued work. Does not wait for a
+    // running build: that build's IR is no longer published (it was made for the channels just dropped) unless schedule() adopts it.
     void prepareChannels(const ChannelLayout& layout);
+
+    // For prepareToPlay, after prepareChannels. Never waits for a build. Supersedes queued work; then, when the cache holds this
+    // request's IR, queues it at once and returns the outcome. Otherwise it returns nullopt and the background thread builds the
+    // request without the kMinBuildSpacing wait: a running build of the same request is adopted (its IR will be published), and a
+    // running build of another request is cancelled (bw::GenerationCancelled), since its IR could no longer be used.
+    std::optional<BuildOutcome> schedule(RenderRequest request);
 
     // The outcomes of background builds since the last call, oldest first.
     std::vector<BuildOutcome> takeOutcomes();
@@ -73,7 +82,8 @@ public:
 private:
     struct PendingJob {
         RenderRequest request;
-        std::uint64_t epoch = 0;  // epoch at submit(): a buildNow/prepareChannels since then supersedes the job
+        std::uint64_t epoch = 0;  // epoch at submit(): a buildNow/prepareChannels/schedule since then supersedes the job
+        bool urgent = false;      // from schedule(): starts without the kMinBuildSpacing wait
     };
     struct Retry {
         std::uint64_t hash = 0;
@@ -85,26 +95,39 @@ private:
         std::shared_ptr<const bw::IrResult> result;
     };
 
+    struct Generated {
+        std::shared_ptr<const bw::IrResult> result;  // set on success (built or from the cache)
+        std::string error;                           // set on failure
+        bool cancelled = false;                      // the build stopped early; neither result nor error
+    };
+
     void run();
     void runJob(const PendingJob& job);
     void publishRetry(const Retry& retry);
-    BuildOutcome buildLocked(const RenderRequest& request);  // buildMutex_ held
+    Generated generateLocked(const RenderRequest& request);                        // genMutex_ held
+    BuildOutcome publishLocked(const RenderRequest& request, const Generated& g);  // publishMutex_ held
 
     IrChannels& channels_;
+    std::atomic<bool> cancel_{false};  // the generator's cancel flag (IrGenerator::setCancelFlag); guarded writes under mutex_
 
-    // buildMutex_ serialises the generator, the cache and the publish side. Lock order: buildMutex_, then mutex_.
-    std::mutex buildMutex_;
+    // Lock order: genMutex_, then publishMutex_, then mutex_. genMutex_ serialises the generator and is held across a build;
+    // publishMutex_ serialises the channels (prepare, publish) and is never held across a build, so prepareToPlay never waits
+    // for the engine.
+    std::mutex genMutex_;
     std::unique_ptr<IrGenerator> generator_;
-    Cache cache_;
+    std::mutex publishMutex_;
     std::uint64_t publishedHash_ = 0;  // hash of the IR queued or playing, 0 for none
     std::uint64_t generation_ = 0;
 
-    // mutex_ guards the queue and the flags. It is held for copies only, never across a build.
+    // mutex_ guards the queue, the flags and the cache. It is held for copies only, never across a build.
     mutable std::mutex mutex_;
+    Cache cache_;
     std::optional<PendingJob> pending_;
     std::optional<Retry> retry_;
     std::vector<BuildOutcome> outcomes_;
     bool building_ = false;
+    std::uint64_t runningHash_ = 0;   // the request the background build is running, while building_
+    std::uint64_t runningEpoch_ = 0;  // its epoch: the build's IR is published only while this equals epoch_
     bool stopping_ = false;
     std::uint64_t epoch_ = 0;
     std::chrono::steady_clock::time_point lastBuildEnd_{};  // when the last background build returned

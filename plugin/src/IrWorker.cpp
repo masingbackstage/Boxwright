@@ -22,6 +22,7 @@ std::string joinErrors(const std::vector<std::string>& errors) {
 
 IrWorker::IrWorker(std::unique_ptr<IrGenerator> generator, IrChannels& channels, bool runThread)
     : channels_(channels), generator_(std::move(generator)) {
+    if (generator_) generator_->setCancelFlag(&cancel_);
     if (runThread) thread_ = std::thread([this] { run(); });
 }
 
@@ -29,30 +30,35 @@ IrWorker::~IrWorker() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
+        // A running build stops at the engine's next stage boundary (bw::IrEngine::setCancelFlag), so closing the plugin
+        // waits for one stage, not for a whole build.
+        cancel_.store(true);
     }
-    // A build that is already running finishes first: the engine has no cancellation point.
     if (thread_.joinable()) thread_.join();
 }
 
 void IrWorker::submit(RenderRequest request) {
     std::lock_guard<std::mutex> lock(mutex_);
     // Coalescing: a request still waiting is replaced, so a burst of edits costs one build (PARAMS.md §3).
-    pending_ = PendingJob{std::move(request), epoch_};
+    pending_ = PendingJob{std::move(request), epoch_, false};
 }
 
 BuildOutcome IrWorker::buildNow(const RenderRequest& request) {
-    std::lock_guard<std::mutex> build(buildMutex_);
+    std::lock_guard<std::mutex> gen(genMutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ++epoch_;
         pending_.reset();
         retry_.reset();
+        if (!stopping_) cancel_.store(false);  // a cancel aimed at an earlier background build must not stop this one
     }
-    return buildLocked(request);
+    const Generated g = generateLocked(request);
+    std::lock_guard<std::mutex> pub(publishMutex_);
+    return publishLocked(request, g);
 }
 
 void IrWorker::prepareChannels(const ChannelLayout& layout) {
-    std::lock_guard<std::mutex> build(buildMutex_);
+    std::lock_guard<std::mutex> pub(publishMutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ++epoch_;
@@ -62,6 +68,29 @@ void IrWorker::prepareChannels(const ChannelLayout& layout) {
     // Drops every queued and installed IR. Called from prepareToPlay, while the audio thread is stopped.
     channels_.prepare(layout.maxIrLength, layout.maxBlockSize, layout.fadeLength, layout.partitionSize);
     publishedHash_ = 0;
+}
+
+std::optional<BuildOutcome> IrWorker::schedule(RenderRequest request) {
+    std::lock_guard<std::mutex> pub(publishMutex_);
+    std::shared_ptr<const bw::IrResult> cached;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++epoch_;
+        pending_.reset();
+        if (building_ && runningHash_ != request.hash) cancel_.store(true);  // its IR could no longer be published
+        if (cache_.result && cache_.hash == request.hash && request.valid()) {
+            cached = cache_.result;
+        } else if (building_ && runningHash_ == request.hash) {
+            runningEpoch_ = epoch_;  // adopt the running build: its IR is the one wanted
+            return std::nullopt;
+        } else {
+            pending_ = PendingJob{std::move(request), epoch_, true};
+            return std::nullopt;
+        }
+    }
+    Generated g;
+    g.result = std::move(cached);
+    return publishLocked(request, g);
 }
 
 std::vector<BuildOutcome> IrWorker::takeOutcomes() {
@@ -79,9 +108,13 @@ bool IrWorker::busy() const {
 void IrWorker::run() {
     for (;;) {
         std::this_thread::sleep_for(kPollInterval);
-        // The slots the audio side retired (replaced IRs) are freed here, on the worker, once per poll. Nothing else calls this
-        // when no build runs, so without it retired slots would pile up for as long as the audio side keeps swapping.
-        channels_.collectRetired();
+        {
+            // The slots the audio side retired (replaced IRs) are freed here, on the worker, once per poll. Nothing else calls
+            // this when no build runs, so without it retired slots would pile up for as long as the audio side keeps swapping.
+            // publishMutex_ keeps it apart from prepareChannels, which re-allocates the channels.
+            std::lock_guard<std::mutex> pub(publishMutex_);
+            channels_.collectRetired();
+        }
         std::optional<PendingJob> job;
         std::optional<Retry> retry;
         {
@@ -89,10 +122,14 @@ void IrWorker::run() {
             if (stopping_) return;
             if (pending_) {
                 // The spacing check runs before the request is taken, so a newer request can still replace it while we wait.
-                if (Clock::now() - lastBuildEnd_ >= kMinBuildSpacing) {
+                // A request from schedule() (prepareToPlay) does not wait: no IR plays until it is built.
+                if (pending_->urgent || Clock::now() - lastBuildEnd_ >= kMinBuildSpacing) {
                     job = std::move(pending_);
                     pending_.reset();
                     building_ = true;
+                    runningHash_ = job->request.hash;
+                    runningEpoch_ = job->epoch;
+                    cancel_.store(false);
                 }
             } else if (retry_) {
                 retry = retry_;
@@ -107,25 +144,34 @@ void IrWorker::run() {
 }
 
 void IrWorker::runJob(const PendingJob& job) {
-    std::lock_guard<std::mutex> build(buildMutex_);
+    std::lock_guard<std::mutex> gen(genMutex_);
     bool current = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        current = job.epoch == epoch_;  // a buildNow or prepareChannels since submit() supersedes this request
+        current = runningEpoch_ == epoch_;  // a buildNow, prepareChannels or schedule since submit() supersedes this request
+    }
+    Generated g;
+    if (current) g = generateLocked(job.request);
+
+    std::lock_guard<std::mutex> pub(publishMutex_);
+    bool publish = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Checked again after the build: prepareChannels may have dropped the channels it was made for, unless schedule()
+        // adopted it since.
+        publish = current && !g.cancelled && runningEpoch_ == epoch_;
     }
     BuildOutcome outcome;
-    if (current) outcome = buildLocked(job.request);
+    if (publish) outcome = publishLocked(job.request, g);
     std::lock_guard<std::mutex> lock(mutex_);
     building_ = false;
-    if (current) {
-        // Stamped when the build returns, so the next build starts at least kMinBuildSpacing after this one ended.
-        lastBuildEnd_ = Clock::now();
-        outcomes_.push_back(std::move(outcome));
-    }
+    // Stamped when the build returns, so the next build starts at least kMinBuildSpacing after this one ended.
+    if (current) lastBuildEnd_ = Clock::now();
+    if (publish) outcomes_.push_back(std::move(outcome));
 }
 
 void IrWorker::publishRetry(const Retry& retry) {
-    std::lock_guard<std::mutex> build(buildMutex_);
+    std::lock_guard<std::mutex> pub(publishMutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         // Only the retry still waiting counts: a newer build or prepareChannels may have replaced it since the copy.
@@ -149,40 +195,55 @@ void IrWorker::publishRetry(const Retry& retry) {
     retry_.reset();
 }
 
-BuildOutcome IrWorker::buildLocked(const RenderRequest& request) {
+IrWorker::Generated IrWorker::generateLocked(const RenderRequest& request) {
+    Generated g;
+    if (!request.valid()) {
+        // PARAMS.md §3: an invalid configuration is not generated. The last valid IR stays queued or playing.
+        g.error = joinErrors(request.errors);
+        return g;
+    }
+    if (!generator_) {
+        g.error = "no IR engine";
+        return g;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Same configuration and spec as the last build. The engine is deterministic (MODEL §0), so the cached IR is exact.
+        if (cache_.result && cache_.hash == request.hash) {
+            g.result = cache_.result;
+            return g;
+        }
+    }
+    try {
+        g.result = std::make_shared<const bw::IrResult>(generator_->generate(request.config, request.spec));
+    } catch (const bw::GenerationCancelled&) {
+        g.cancelled = true;  // not an error of the configuration: nothing is reported
+        return g;
+    } catch (const std::exception& e) {
+        g.error = e.what();
+        return g;
+    } catch (...) {
+        g.error = "the IR engine failed";
+        return g;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    cache_ = Cache{request.hash, g.result};
+    return g;
+}
+
+BuildOutcome IrWorker::publishLocked(const RenderRequest& request, const Generated& g) {
     BuildOutcome out;
     out.hash = request.hash;
     out.sampleRate = request.spec.sampleRate;
-    if (!request.valid()) {
-        // PARAMS.md §3: an invalid configuration is not generated. The last valid IR stays queued or playing.
-        out.error = joinErrors(request.errors);
+    if (!g.result) {
+        out.error = g.error;
         return out;
     }
+    std::shared_ptr<const bw::IrResult> result = g.result;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         // The newest valid request supersedes an IR still waiting for queue space: that IR belongs to an older configuration.
         retry_.reset();
-    }
-    if (!generator_) {
-        out.error = "no IR engine";
-        return out;
-    }
-
-    std::shared_ptr<const bw::IrResult> result;
-    if (cache_.result && cache_.hash == request.hash) {
-        // Same configuration and spec as the last build. The engine is deterministic (MODEL §0), so the cached IR is exact.
-        result = cache_.result;
-    } else {
-        try {
-            result = std::make_shared<const bw::IrResult>(generator_->generate(request.config, request.spec));
-        } catch (const std::exception& e) {
-            out.error = e.what();
-            return out;
-        } catch (...) {
-            out.error = "the IR engine failed";
-            return out;
-        }
-        cache_ = Cache{request.hash, result};
     }
     ++generation_;
     out.generation = generation_;

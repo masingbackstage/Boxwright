@@ -25,9 +25,13 @@ std::optional<bw::io::WavFormat> parseExportFormat(const std::string& name) {
     return std::nullopt;
 }
 
-Exporter::Exporter(std::unique_ptr<IrGenerator> generator) : generator_(std::move(generator)) {}
+Exporter::Exporter(std::unique_ptr<IrGenerator> generator) : generator_(std::move(generator)) {
+    if (generator_) generator_->setCancelFlag(&cancel_);
+}
 
 Exporter::~Exporter() {
+    // Closing the plugin must not wait for a whole build: the engine stops at its next stage boundary.
+    cancel_.store(true);
     if (thread_.joinable()) thread_.join();
 }
 
@@ -54,6 +58,9 @@ void Exporter::run(const RenderRequest& request, const std::string& path, bw::io
             bw::io::writeWav(path, ir.ir, request.spec.sampleRate, format);
             result.ok = true;
         }
+    } catch (const bw::GenerationCancelled&) {
+        result.ok = false;
+        result.error = "the export was cancelled";
     } catch (const std::exception& e) {
         result.ok = false;
         result.error = e.what();

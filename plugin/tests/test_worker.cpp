@@ -167,3 +167,88 @@ TEST_CASE("plugin: a burst of 100 requests during a build costs one more build",
     REQUIRE(log->hashes.size() == 2);
     REQUIRE(log->hashes[1] == newest.hash);
 }
+
+TEST_CASE("plugin: schedule cancels a running build of another request and builds its own at once", "[plugin][worker]") {
+    auto log = std::make_shared<GeneratorLog>();
+    IrChannels channels;
+    IrWorker worker(stubFactory(log)(), channels, true);
+    worker.prepareChannels(ChannelLayout{});
+
+    log->gate = true;
+    worker.submit(validRequest(0));
+    REQUIRE(waitFor([&] { return log->entered.load(); }));  // the first build is running, and blocked
+    log->entered = false;
+
+    const RenderRequest wanted = validRequest(1);
+    worker.prepareChannels(ChannelLayout{});  // returns although a build runs
+    REQUIRE_FALSE(worker.schedule(wanted).has_value());  // not cached: built in the background
+    REQUIRE(waitFor([&] { return log->cancelled.load() == 1; }));
+    REQUIRE(waitFor([&] { return log->entered.load(); }));  // the new build started
+    log->gate = false;
+
+    REQUIRE(waitFor([&] { return !worker.busy(); }));
+    const std::vector<BuildOutcome> outcomes = worker.takeOutcomes();
+    REQUIRE(outcomes.size() == 1);  // the cancelled build reports nothing
+    REQUIRE(outcomes[0].ok);
+    REQUIRE(outcomes[0].hash == wanted.hash);
+    channels.beginBlock();
+    REQUIRE(channels.installedHash() == wanted.hash);
+    std::lock_guard<std::mutex> lock(log->mutex);
+    REQUIRE(log->hashes.size() == 1);
+}
+
+TEST_CASE("plugin: schedule adopts a running build of the same request", "[plugin][worker]") {
+    auto log = std::make_shared<GeneratorLog>();
+    IrChannels channels;
+    IrWorker worker(stubFactory(log)(), channels, true);
+    worker.prepareChannels(ChannelLayout{});
+
+    const RenderRequest wanted = validRequest(2);
+    log->gate = true;
+    worker.submit(wanted);
+    REQUIRE(waitFor([&] { return log->entered.load(); }));
+
+    worker.prepareChannels(ChannelLayout{});  // a host re-prepares with the same rate while the build runs
+    REQUIRE_FALSE(worker.schedule(wanted).has_value());
+    log->gate = false;
+
+    REQUIRE(waitFor([&] { return !worker.busy(); }));
+    REQUIRE(log->cancelled.load() == 0);
+    const std::vector<BuildOutcome> outcomes = worker.takeOutcomes();
+    REQUIRE(outcomes.size() == 1);
+    REQUIRE(outcomes[0].published);
+    channels.beginBlock();
+    REQUIRE(channels.installedHash() == wanted.hash);
+    REQUIRE(log->count() == 1);
+}
+
+TEST_CASE("plugin: schedule queues a cached IR without a build", "[plugin][worker]") {
+    auto log = std::make_shared<GeneratorLog>();
+    IrChannels channels;
+    IrWorker worker(stubFactory(log)(), channels, false);
+    worker.prepareChannels(ChannelLayout{});
+    const RenderRequest wanted = validRequest(3);
+    REQUIRE(worker.buildNow(wanted).ok);
+
+    worker.prepareChannels(ChannelLayout{});
+    const auto outcome = worker.schedule(wanted);
+    REQUIRE(outcome.has_value());
+    REQUIRE(outcome->ok);
+    REQUIRE(outcome->published);
+    channels.beginBlock();
+    REQUIRE(channels.installedHash() == wanted.hash);
+    REQUIRE(log->count() == 1);
+}
+
+TEST_CASE("plugin: destroying the worker cancels a running build", "[plugin][worker]") {
+    auto log = std::make_shared<GeneratorLog>();
+    IrChannels channels;
+    {
+        IrWorker worker(stubFactory(log)(), channels, true);
+        worker.prepareChannels(ChannelLayout{});
+        log->gate = true;
+        worker.submit(validRequest(0));
+        REQUIRE(waitFor([&] { return log->entered.load(); }));
+    }  // the gate is still closed: without the cancel, the destructor would never return
+    REQUIRE(log->cancelled.load() == 1);
+}

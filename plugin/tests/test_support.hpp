@@ -31,6 +31,8 @@ struct GeneratorLog {
     // While gate is set, generate() blocks after it announces itself through entered.
     std::atomic<bool> gate{false};
     std::atomic<bool> entered{false};
+    // generate() calls that stopped early on the cancel flag (IrGenerator::setCancelFlag). They are not in hashes.
+    std::atomic<int> cancelled{0};
 
     std::size_t count();
 };
@@ -41,8 +43,11 @@ class StubGenerator final : public IrGenerator {
 public:
     explicit StubGenerator(std::shared_ptr<GeneratorLog> log, bool shapedByWidth = false);
     bw::IrResult generate(const bw::CabinetConfig& config, const bw::RenderSpec& spec) override;
+    // Like the engine, a gated call stops early with bw::GenerationCancelled once the flag is set.
+    void setCancelFlag(const std::atomic<bool>* flag) noexcept override { cancel_ = flag; }
 
 private:
+    const std::atomic<bool>* cancel_ = nullptr;
     std::shared_ptr<GeneratorLog> log_;
     bool shapedByWidth_;
 };

@@ -43,6 +43,7 @@ private:
 
     std::unique_ptr<IrGenerator> generator_;
     std::atomic<bool> busy_{false};
+    std::atomic<bool> cancel_{false};  // set by the destructor: a running export stops at the engine's next stage
     std::thread thread_;
 };
 

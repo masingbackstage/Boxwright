@@ -4,6 +4,7 @@
 #include "boxwright/engine.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -245,6 +246,7 @@ struct CacheSlot {
 } // namespace
 
 struct IrEngine::Impl {
+    const std::atomic<bool>* cancel = nullptr;  // IrEngine::setCancelFlag
     CacheSlot<structure::StructuralModes> modes;
     CacheSlot<std::vector<std::shared_ptr<waveguide::FrontPath>>> fronts;
     CacheSlot<cavity::CavityModel> cav;
@@ -273,6 +275,7 @@ IrEngine::~IrEngine() { delete impl_; }
 std::vector<cplx> IrEngine::lastSpectrum() const { return impl_->lastH; }
 std::vector<cplx> IrEngine::lastInputImpedance() const { return impl_->lastZin; }
 int IrEngine::lastFftSize() const { return impl_->lastNfft; }
+void IrEngine::setCancelFlag(const std::atomic<bool>* flag) noexcept { impl_->cancel = flag; }
 
 IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spec) {
     const auto tStart = std::chrono::steady_clock::now();
@@ -287,9 +290,13 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         const double ms = std::chrono::duration<double, std::milli>(now - tMark).count();
         tMark = now;
         auto& v = result.diag.stageMs;
+        bool found = false;
         for (auto& st : v)
-            if (st.stage == name) { st.ms += ms; return; }
-        v.push_back({name, ms});
+            if (!found && st.stage == name) { st.ms += ms; found = true; }
+        if (!found) v.push_back({name, ms});
+        // Cancellation point. Every stage stores its cache entries whole before it is marked here, so throwing leaves
+        // each cache a pure function of its key (MODEL §11.5).
+        if (impl_->cancel && impl_->cancel->load(std::memory_order_relaxed)) throw GenerationCancelled();
     };
     applyLayout(cfg);
     {

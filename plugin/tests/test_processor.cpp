@@ -70,13 +70,52 @@ std::vector<float> renderOffline(double widthCm, int blocks) {
 
 }  // namespace
 
-TEST_CASE("plugin: prepareToPlay builds the IR and the first block installs it", "[plugin][processor]") {
+TEST_CASE("plugin: prepareToPlay requests the IR and a block installs it once built", "[plugin][processor]") {
     Harness h;
     const RenderRequest expected = h.processor.currentRequest();
     REQUIRE(expected.valid());
-    REQUIRE(h.log->count() >= 1);
     pumpUntil(h.processor, [&] { return h.processor.installedHash() == expected.hash; });
+    REQUIRE(h.log->count() >= 1);
     REQUIRE(h.processor.status().state == "idle");
+}
+
+TEST_CASE("plugin: prepareToPlay at a new rate does not wait for a running build", "[plugin][processor]") {
+    // A host stalls while prepareToPlay runs, and a cold build at 96 kHz takes many seconds (pluginval times out at 30 s).
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+
+    h.log->gate = true;  // every build from now on blocks until the gate opens, or until it is cancelled
+    h.log->entered = false;
+    h.processor.prepareToPlay(96000.0, 512);
+    REQUIRE(waitFor([&] { return h.log->entered.load(); }));
+    h.log->entered = false;
+
+    // Another rate while the 96 kHz build runs: prepareToPlay returns at once and cancels the stale build.
+    const auto start = std::chrono::steady_clock::now();
+    h.processor.prepareToPlay(44100.0, 256);
+    REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+    REQUIRE(waitFor([&] { return h.log->cancelled.load() >= 1; }));
+    REQUIRE(waitFor([&] { return h.log->entered.load(); }));  // the 44.1 kHz build started without the build spacing
+
+    h.log->gate = false;
+    const RenderRequest expected = h.processor.currentRequest();
+    REQUIRE(expected.spec.sampleRate == 44100.0);
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == expected.hash; });
+}
+
+TEST_CASE("plugin: prepareToPlay at the same rate installs the cached IR on the first block", "[plugin][processor]") {
+    Harness h;
+    const RenderRequest expected = h.processor.currentRequest();
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == expected.hash; });
+    const std::size_t builds = h.log->count();
+
+    h.processor.prepareToPlay(48000.0, 256);  // a new block size drops the channels; the IR comes back from the worker's cache
+    juce::AudioBuffer<float> buffer(2, 256);
+    juce::MidiBuffer midi;
+    buffer.clear();
+    h.processor.processBlock(buffer, midi);
+    REQUIRE(h.processor.installedHash() == expected.hash);
+    REQUIRE(h.log->count() == builds);
 }
 
 TEST_CASE("plugin: bypass passes the input through unchanged", "[plugin][processor]") {
@@ -298,7 +337,7 @@ TEST_CASE("plugin: an export writes a WAV of the requested length and rate", "[p
 }
 
 TEST_CASE("plugin: an export with the real engine writes the engine's IR bit for bit", "[plugin][processor][export][slow]") {
-    // The default factory: the real engine. prepareToPlay builds the default IR synchronously, which takes the engine's time.
+    // The default factory: the real engine. prepareToPlay only requests the default IR; the export builds its own.
     BoxwrightProcessor processor;
     processor.prepareToPlay(48000.0, 512);
 

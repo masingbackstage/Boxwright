@@ -19,7 +19,13 @@ StubGenerator::StubGenerator(std::shared_ptr<GeneratorLog> log, bool shapedByWid
 bw::IrResult StubGenerator::generate(const bw::CabinetConfig& config, const bw::RenderSpec& spec) {
     const auto start = std::chrono::steady_clock::now();
     log_->entered.store(true);
-    while (log_->gate.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    while (log_->gate.load()) {
+        if (cancel_ != nullptr && cancel_->load()) {
+            log_->cancelled.fetch_add(1);
+            throw bw::GenerationCancelled();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     if (log_->delay.count() > 0) std::this_thread::sleep_for(log_->delay);
 
     bw::IrResult result;
