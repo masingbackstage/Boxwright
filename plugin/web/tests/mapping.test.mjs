@@ -9,9 +9,13 @@ import {
   closestLineParam,
   distanceAfterMove,
   dot,
+  driverFrame,
   formatDb,
   formatFrequency,
   formatValue,
+  frameCoords,
+  frameDirection,
+  framePoint,
   logFrequencyFromPosition,
   logPosition,
   micDriverIndex,
@@ -21,7 +25,9 @@ import {
   parseMounting,
   parseNumber,
   rayPointAtZ,
+  rayPointOnPlane,
   scaledToNormalised,
+  slantedFront,
 } from "../mapping.js";
 
 const near = (actual, expected, tol = 1e-9) => assert.ok(Math.abs(actual - expected) <= tol, `${actual} != ${expected}`);
@@ -131,6 +137,55 @@ test("distanceAfterMove changes the distance by the z change in centimetres and 
   near(distanceAfterMove(2, -0.05, -0.04, 100), 3, 1e-9);
   assert.equal(distanceAfterMove(99, 0, 0.05, 100), 100);
   assert.equal(distanceAfterMove(1, 0, -0.05, 100), 0);
+});
+
+test("rayPointOnPlane with normal (0, 0, 1) hits the point rayPointAtZ hits", () => {
+  const origin = [0.2, -0.1, -0.5];
+  const dir = [0.1, 0.2, 0.9];
+  const viaPlane = rayPointOnPlane(origin, dir, [0, 0, 0.3], [0, 0, 1]);
+  const viaZ = rayPointAtZ(origin, dir, 0.3);
+  viaPlane.forEach((v, i) => near(v, viaZ[i]));
+});
+
+test("rayPointOnPlane hits a tilted plane, and returns null when the ray is parallel or the plane is behind it", () => {
+  // The ray along z meets the plane with normal (0, 0.6, 0.8) through the origin at the origin: t = 1.
+  rayPointOnPlane([0, 0, -1], [0, 0, 1], [0, 0, 0], [0, 0.6, 0.8]).forEach((v) => near(v, 0));
+  assert.equal(rayPointOnPlane([0, 0, -1], [1, 0, 0], [0, 0, 0], [0, 0, 1]), null, "parallel");
+  assert.equal(rayPointOnPlane([0, 0, 1], [0, 0, 1], [0, 0, 0], [0, 0, 1]), null, "plane behind the origin");
+});
+
+test("slantedFront is flat below the hinge and on a flat baffle, and tilts the upper plane back by the slant angle", () => {
+  const hingeY = 0.3775;
+  assert.deepEqual(slantedFront({ y: 0.1, hingeY, slantDeg: 15 }), { frontZ: 0, tilt: 0 });
+  assert.deepEqual(slantedFront({ y: 0.5325, hingeY, slantDeg: 0 }), { frontZ: 0, tilt: 0 });
+  const upper = slantedFront({ y: 0.5325, hingeY, slantDeg: 15 });
+  near(upper.frontZ, -(0.5325 - 0.3775) * Math.tan((15 * Math.PI) / 180), 1e-12);
+  assert.equal(upper.tilt, 15);
+});
+
+test("driverFrame: a flat driver has the identity frame, and a tilted one has axis (0, sin, cos) and across (0, cos, -sin)", () => {
+  const flat = driverFrame({ x: 0.1, y: 0.2 });
+  assert.deepEqual(flat.centre, [0.1, 0.2, 0]);
+  assert.deepEqual(flat.across, [0, 1, 0]);
+  assert.deepEqual(flat.axis, [0, 0, 1]);
+  const t = (30 * Math.PI) / 180;
+  const tilted = driverFrame({ x: 0.1, y: 0.5, frontZ: -0.05, tilt: 30 });
+  assert.deepEqual(tilted.centre, [0.1, 0.5, -0.05]);
+  near(tilted.axis[1], Math.sin(t), 1e-12);
+  near(tilted.axis[2], Math.cos(t), 1e-12);
+  near(tilted.across[1], Math.cos(t), 1e-12);
+  near(tilted.across[2], -Math.sin(t), 1e-12);
+  near(dot(tilted.across, tilted.axis), 0, 1e-12);
+  near(dot(tilted.axis, tilted.axis), 1, 1e-12);
+});
+
+test("framePoint and frameCoords are inverses, frameDirection maps the frame's axes, and a flat frame adds the offsets", () => {
+  const frame = driverFrame({ x: 0.1, y: 0.5, frontZ: -0.05, tilt: 30 });
+  const q = [0.01, -0.02, 0.03];
+  frameCoords(frame, framePoint(frame, q)).forEach((v, i) => near(v, q[i], 1e-12));
+  frameDirection(frame, [0, 0, 1]).forEach((v, i) => near(v, frame.axis[i], 1e-12));
+  frameDirection(frame, [0, 1, 0]).forEach((v, i) => near(v, frame.across[i], 1e-12));
+  framePoint(driverFrame({ x: 0.1, y: 0.2 }), [0.01, 0.02, 0.3]).forEach((v, i) => near(v, [0.11, 0.22, 0.3][i], 1e-12));
 });
 
 test("dot multiplies and sums three components", () => {

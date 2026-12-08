@@ -1,4 +1,4 @@
-// controls.js: one control for each parameter in plugin/PARAMS.md §1 (34 of them), bound through the
+// controls.js: one control for each parameter in plugin/PARAMS.md §1 (39 of them), bound through the
 // bridge. The host is authoritative: ranges, choice lists and values come from the JUCE states.
 //
 // Floats are sliders. The thumb is in normalised space, so the host's skew applies (JUCE's
@@ -17,6 +17,10 @@ import { controlsForError, readableError } from "./view-model.js";
 
 const GESTURE_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 
+// Shown under the panel switch at all times (PARAMS.md §1): the regeneration cost is the same whether or not the switch is on
+// at the moment the user looks at it, so the note is not tied to the switch's state.
+const PANEL_WARNING = "Panel vibration makes each regeneration about 3 s slower.";
+
 // The line under a control that carries the validation messages about it.
 function issueLine() {
   return el("p", { class: "ctl-issue", hidden: true });
@@ -34,6 +38,7 @@ export function createControls({ bridge, root, nativeFunction, onChanged = () =>
     for (const spec of PARAMS) {
       if (spec.group !== group.id) continue;
       section.append(spec.type === "float" ? floatRow(spec) : spec.type === "choice" ? choiceRow(spec) : boolRow(spec));
+      if (spec.id === "enablePanels") section.append(el("p", { class: "ctl-note" }, PANEL_WARNING));
     }
     root.append(section);
   }

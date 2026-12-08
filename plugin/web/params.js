@@ -13,6 +13,7 @@
 export const GROUPS = [
   { id: "cabinet", title: "Cabinet" },
   { id: "back", title: "Back / lining" },
+  { id: "panels", title: "Panels" },
   { id: "mounting", title: "Mounting" },
   { id: "speaker", title: "Speaker" },
   { id: "mic", title: "Mic" },
@@ -36,7 +37,7 @@ export const GROUPS = [
 export const PARAMS = [
   // ---- Cabinet ------------------------------------------------------------------------------
   { id: "layout", type: "choice", group: "cabinet", label: "Layout",
-    choices: ["1x12", "2x12", "4x12", "4x12 oversized", "Custom"], def: 0,
+    choices: ["1x12", "2x12", "4x12", "4x12 oversized", "Custom", "4x12 slanted"], def: 0,
     help: "Driver layout. Changing it does not resize the cabinet; use \"Use typical size\"." },
   { id: "width", type: "float", group: "cabinet", label: "Width", unit: "cm", decimals: 1, min: 25, max: 120, def: 51,
     help: "External width." },
@@ -114,6 +115,20 @@ export const PARAMS = [
   { id: "mix", type: "float", group: "output", label: "Mix", unit: "%", decimals: 0, min: 0, max: 100, def: 100,
     help: "Dry/wet mix in the processor." },
   { id: "bypass", type: "bool", group: "output", label: "Bypass", def: false },
+
+  // ---- Appended in version 3 (PARAMS.md §1): slant angle, then the panel settings. The slant angle is
+  // shown in the Cabinet section, after backThickness, because the sections list the entries in array order.
+  { id: "slantAngle", type: "float", group: "cabinet", label: "Slant angle", unit: "°", unitGap: "", decimals: 1, min: 0, max: 89.9, def: 0,
+    help: "Slanted 4x12 only: the upper half of the front baffle leans back by this angle from mid-height. Other layouts ignore it." },
+  { id: "enablePanels", type: "bool", group: "panels", label: "Panel vibration", def: false,
+    help: "Models the cabinet panels as vibrating plates. Makes each regeneration about 3 s slower." },
+  { id: "panelMaterial", type: "choice", group: "panels", label: "Panel material", def: 0,
+    mockChoices: ["Birch plywood", "Poplar plywood", "Medium-density fibreboard (MDF)", "Pine, solid softwood"],
+    help: "Material of the cabinet panels. Used only when panel vibration is on." },
+  { id: "tolex", type: "bool", group: "panels", label: "Tolex covering", def: true,
+    help: "Tolex covering on the panels. Used only when panel vibration is on." },
+  { id: "panelBoundary", type: "choice", group: "panels", label: "Panel boundary", choices: ["Simply supported", "Clamped"], def: 0,
+    help: "Edge condition of the panels. Used only when panel vibration is on." },
 ];
 
 export const PARAM_BY_ID = new Map(PARAMS.map((p) => [p.id, p]));
@@ -133,5 +148,6 @@ export const MOCK_TYPICAL_SIZE_CM = {
   "2x12": [71, 56, 27],
   "4x12": [74, 90, 27],
   "4x12 oversized": [80, 100, 30],
+  "4x12 slanted": [76, 76, 36],
   Custom: [51, 46, 27],
 };

@@ -210,7 +210,7 @@ async function handleDrag(dy) {
 try {
   await page.goto(`${url}/index.html`);
   await page.waitForFunction(
-    () => document.querySelectorAll('[data-param][data-ready="true"]').length === 34,
+    () => document.querySelectorAll('[data-param][data-ready="true"]').length === 39,
     null,
     { timeout: 15000 },
   );
@@ -218,7 +218,7 @@ try {
 
   // 1. Every PARAMS.md parameter is bound: the DOM rows match params.js (the contract test checks params.js against PARAMS.md).
   const domIds = await mock(() => [...document.querySelectorAll("[data-param]")].map((e) => e.dataset.param));
-  record("all 34 parameters bound", domIds.length === 34 && JSON.stringify([...domIds].sort()) === JSON.stringify(expectedIds), {
+  record("all 39 parameters bound", domIds.length === 39 && JSON.stringify([...domIds].sort()) === JSON.stringify(expectedIds), {
     rows: domIds.length,
     ready: await mock(() => document.querySelectorAll('[data-param][data-ready="true"]').length),
   });

@@ -9,7 +9,15 @@
 // payloads' provenance ("mock"). The payload shapes follow plugin/PARAMS.md §4 exactly.
 
 import { PARAMS, PARAM_BY_ID, MOCK_TYPICAL_SIZE_CM } from "./params.js";
-import { clamp, normalisedToScaled, scaledToNormalised } from "./mapping.js";
+import {
+  clamp,
+  driverFrame,
+  frameDirection,
+  framePoint,
+  normalisedToScaled,
+  scaledToNormalised,
+  slantedFront,
+} from "./mapping.js";
 import { SNAPSHOT_EXCLUDED_IDS, SNAPSHOT_SLOTS, soundDiffers, toggleTarget } from "./snapshot-model.js";
 import { MOCK_PRESETS } from "./mock-presets.js";
 
@@ -114,7 +122,9 @@ const TRAVEL_FS = 80; // generic 12" f_s, Hz
 const TS = { Re: 6.2, Le: 0.25e-3, Bl: 13.3, Mms: 0.0285, Cms: 1.38872e-4, Rms: 2.0, Vas: 0.056 };
 
 // The host's layoutName() and backTypeName() strings (plugin/src/EventPayloads.cpp). Speaker and mic names come from params.js.
-const LAYOUT_NAMES = ["1x12", "2x12", "4x12", "4x12-oversized"];
+// Indexed by the layout choice (PARAMS.md §1); index 4 is Custom, and index 5 is the slanted 4x12 (appended in version 3).
+const LAYOUT_NAMES = ["1x12", "2x12", "4x12", "4x12-oversized", "custom", "4x12-slant"];
+const SLANT_LAYOUT = "4x12 slanted"; // the layout choice's label in params.js, the one that takes a slant angle
 const BACK_NAMES = ["closed", "open", "halfOpen"];
 
 function complex(re, im) {
@@ -283,7 +293,7 @@ export function createMockBackend() {
   const GEOMETRY_IDS = new Set([
     "layout", "width", "height", "depth", "wallThickness", "baffleThickness", "backThickness", "backType",
     "openingHeight", "cutoutDiameter", "mounting", "micSpeaker", "micOffsetX", "micOffsetY", "micDistance",
-    "micReference", "micTilt", "micTiltAzimuth",
+    "micReference", "micTilt", "micTiltAzimuth", "slantAngle",
   ]);
 
   function onModelChanged(id) {
@@ -295,7 +305,7 @@ export function createMockBackend() {
 
   // ------------------------------------------------ derived payloads (canned)
   function layoutCount(layout) {
-    return { "1x12": 1, "2x12": 2, "4x12": 4, "4x12 oversized": 4, Custom: 1 }[layout] ?? 1;
+    return { "1x12": 1, "2x12": 2, "4x12": 4, "4x12 oversized": 4, "4x12 slanted": 4, Custom: 1 }[layout] ?? 1;
   }
 
   function driverCentres(layout, W, H) {
@@ -317,8 +327,15 @@ export function createMockBackend() {
     const cutoutR = model.cutoutDiameter / 200;
     const rear = model.mounting === 1;
     const rimZ = rear ? -(tb + GASKET) : GASKET;
-    const drivers = driverCentres(layout, W, H).map(([x, y]) => ({ x, y, coneRadius: CONE_RADIUS, depth: CONE_DEPTH }));
-    return { layout, W, H, D, tw, tb, tback, cutoutR, rear, rimZ, drivers };
+    // The host sends the slant angle for the slanted layout only (PARAMS.md §1), so the other layouts have 0 here.
+    // Drivers above the hinge (H/2) sit in the tilted front plane, by the rule in EventPayloads.cpp (slantedFront).
+    const slantDeg = layout === SLANT_LAYOUT ? model.slantAngle : 0;
+    const hingeY = H / 2;
+    const drivers = driverCentres(layout, W, H).map(([x, y]) => {
+      const front = slantedFront({ y, hingeY, slantDeg });
+      return { x, y, coneRadius: CONE_RADIUS, depth: CONE_DEPTH, frontZ: front.frontZ, tilt: front.tilt };
+    });
+    return { layout, W, H, D, tw, tb, tback, cutoutR, rear, rimZ, drivers, slantDeg, hingeY };
   }
 
   function geometryPayload() {
@@ -328,23 +345,31 @@ export function createMockBackend() {
     const ox = model.micOffsetX / 100, oy = model.micOffsetY / 100;
     const apex = d.rimZ - CONE_DEPTH + DUST_DOME;
     const refZ = [apex, d.rimZ, 0][model.micReference] ?? apex;
-    const mic = { x: drv.x + ox, y: drv.y + oy, z: refZ + model.micDistance / 100 };
-    // Tilt: 0 = axis along the baffle normal (toward the baffle); azimuth 0 = tilted toward the cone centre.
+    // The microphone is built in its driver's front plane, as the host builds it (EventPayloads.cpp, geometryPayload): the
+    // offsets and the distance are in that frame, and the result is mapped to the cabinet frame. On a flat baffle the frame
+    // is the identity, so the position is (drv.x + ox, drv.y + oy, refZ + distance).
+    const frame = driverFrame(drv);
+    // Tilt: 0 = axis along the driver's axis (toward the baffle); azimuth 0 = tilted toward the cone centre.
     const theta = (model.micTilt * Math.PI) / 180;
     const phi = (model.micTiltAzimuth * Math.PI) / 180;
     const len = Math.hypot(ox, oy);
-    const ux = len > 0 ? -ox / len : 1, uy = len > 0 ? -oy / len : 0;
+    // With no offset there is no direction toward the cone centre; the host leans toward -x then (core/src/mic/mic.cpp, computePose).
+    const ux = len > 0 ? -ox / len : -1, uy = len > 0 ? -oy / len : 0;
     const rx = Math.cos(phi) * ux - Math.sin(phi) * uy;
     const ry = Math.sin(phi) * ux + Math.cos(phi) * uy;
-    const axis = [Math.sin(theta) * rx, Math.sin(theta) * ry, -Math.cos(theta)];
+    const localAxis = [Math.sin(theta) * rx, Math.sin(theta) * ry, -Math.cos(theta)];
+    const position = framePoint(frame, [ox, oy, refZ + model.micDistance / 100]);
+    const axis = frameDirection(frame, localAxis);
     return {
       width: d.W, height: d.H, depth: d.D, wall: d.tw, baffle: d.tb, back: d.tback,
       backType: choicesOf(PARAM_BY_ID.get("backType"))[model.backType],
       openingHeight: (model.openingHeight / 100) * (d.H - 2 * d.tw),
       cutoutRadius: d.cutoutR,
       mounting: choicesOf(PARAM_BY_ID.get("mounting"))[model.mounting],
+      slantAngle: d.slantDeg,
+      hingeY: d.hingeY,
       drivers: d.drivers,
-      mic: { ...mic, axis },
+      mic: { x: position[0], y: position[1], z: position[2], axis },
     };
   }
 
@@ -361,6 +386,12 @@ export function createMockBackend() {
     const fits = d.drivers.every((c) => c.x - d.cutoutR - margin >= 0 && c.x + d.cutoutR + margin <= d.W && c.y - d.cutoutR - margin >= 0 && c.y + d.cutoutR + margin <= d.H);
     if (!fits) errors.push(`driver cutout (radius ${d.cutoutR.toFixed(3)} m) must lie on the baffle, at least 1 cm inside every edge`);
     if (d.drivers.length > 1 && DRIVER_SPACING < 2 * d.cutoutR + 0.01) errors.push(`driver 1 cutout overlaps driver 2: centre distance ${DRIVER_SPACING.toFixed(3)} m is less than 2 x cutout radius`);
+    // The slanted layout's rules (core/src/config/layouts.cpp, validate(); MODEL §5.6.7): a closed back, and no panels.
+    // The wording is the host's, so view-model.js can put each message under its control.
+    if (d.layout === SLANT_LAYOUT && model.backType !== 0) {
+      errors.push("layout 4x12-slant needs a closed back: open and half-open backs are not built on the prism (MODEL §5.6.7(i))");
+    }
+    if (d.layout === SLANT_LAYOUT && model.enablePanels) errors.push("layout 4x12-slant does not support panels (MODEL §5.6.7(ii))");
     return errors;
   }
 
@@ -492,7 +523,7 @@ export function createMockBackend() {
 
   // ------------------------------------------------ A/B snapshots (PARAMS.md §5)
   // The host stores normalised values, and so does the mock, so soundDiffers() compares like with like. The mock has no
-  // Extra settings, so a snapshot holds the 31 parameters only. mix, outputGain and bypass are never stored or recalled.
+  // Extra settings, so a snapshot holds the 36 parameters only. mix, outputGain and bypass are never stored or recalled.
   function normalisedOf(spec, value) {
     if (spec.type === "float") return scaledToNormalised(value, { start: spec.min, end: spec.max, skew: spec.skew ?? 1 });
     if (spec.type === "choice") {

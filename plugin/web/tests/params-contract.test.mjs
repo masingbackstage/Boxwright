@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { PARAMS } from "../params.js";
+import { GROUPS, PARAMS } from "../params.js";
 import { SNAPSHOT_EXCLUDED_IDS } from "../snapshot-model.js";
 
 const WEB = new URL("../", import.meta.url);
@@ -46,9 +46,14 @@ function numericRange(cell) {
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 
-// "1x12, 2x12, 4x12" → names. The note "(clamped to the driver count)" is not part of any name.
+// "1x12, 2x12, 4x12" → names. The notes are not part of any name: "(clamped to the driver count)", "(index 5, appended in
+// version 3)" and a trailing ", default X".
 function choiceList(cell) {
-  return cell.replace(/ \(clamped to the driver count\)$/, "").split(", ");
+  return cell
+    .split(", default ")[0]
+    .replace(/ \(clamped to the driver count\)$/, "")
+    .replace(/ \(index \d+, appended in version \d+\)$/, "")
+    .split(", ");
 }
 
 // The table writes "deg" and "% of internal back height"; params.js uses the display symbols.
@@ -67,9 +72,9 @@ const PARAM_ROWS = tableRows(section("## 1. Automatable parameters", "## 2. Stat
   .filter((row) => backticked(row[0]) !== null)
   .map(([id, type, range, unit]) => ({ id: backticked(id), type, range, unit }));
 
-test("section 1 and params.js list the same 34 parameters, each once", () => {
-  assert.equal(PARAM_ROWS.length, 34, "rows in PARAMS.md section 1");
-  assert.equal(PARAMS.length, 34, "entries in params.js");
+test("section 1 and params.js list the same 39 parameters, each once", () => {
+  assert.equal(PARAM_ROWS.length, 39, "rows in PARAMS.md section 1");
+  assert.equal(PARAMS.length, 39, "entries in params.js");
   assert.equal(new Set(PARAMS.map((p) => p.id)).size, PARAMS.length, "duplicate IDs in params.js");
   assert.deepEqual(PARAMS.map((p) => p.id).sort(), PARAM_ROWS.map((r) => r.id).sort());
 });
@@ -94,7 +99,7 @@ test("float units match section 1", () => {
   }
 });
 
-test("choice lists match section 1; host-supplied lists are checked by shape", () => {
+test("choice lists match section 1; host-supplied lists are checked by shape, and the panel materials by name", () => {
   for (const row of PARAM_ROWS.filter((r) => r.type === "Choice")) {
     const spec = specOf(row.id);
     if (row.range.startsWith("built-in")) {
@@ -105,14 +110,28 @@ test("choice lists match section 1; host-supplied lists are checked by shape", (
       }
       continue;
     }
+    if (row.id === "panelMaterial") {
+      // The host's names (bw::panelMaterials()). Section 1 writes "Pine, solid softwood" with a comma inside one name, so the
+      // list is compared as text; each name is then found in materials.cpp, in the same order.
+      const listed = row.range.split(", default ")[0].replace(/ \(the order of .*\)$/, "");
+      assert.equal(spec.mockChoices.join(", "), listed, `${row.id}: names in section 1 order`);
+      const cpp = read("../../../core/src/config/materials.cpp");
+      const at = spec.mockChoices.map((name) => cpp.indexOf(`"${name}"`));
+      assert.ok(at.every((i, k) => i >= 0 && (k === 0 || i > at[k - 1])), `${row.id}: names in materials.cpp order`);
+      continue;
+    }
     assert.deepEqual(spec.choices, choiceList(row.range), `${row.id}: choices`);
   }
 });
 
-test("bool parameters have no range in section 1", () => {
+// A bool's section 1 range is empty, or "default on" or "default off", and params.js must have that default.
+test("bool parameters: section 1 gives no range, or the default that params.js must have", () => {
   for (const row of PARAM_ROWS.filter((r) => r.type === "Bool")) {
-    assert.equal(specOf(row.id).type, "bool", `${row.id}: type`);
-    assert.equal(row.range, "", `${row.id}: section 1 gives a range for a bool`);
+    const spec = specOf(row.id);
+    assert.equal(spec.type, "bool", `${row.id}: type`);
+    if (row.range === "") continue;
+    assert.match(row.range, /^default (on|off)$/, `${row.id}: section 1 range "${row.range}"`);
+    assert.equal(spec.def, row.range === "default on", `${row.id}: default`);
   }
 });
 
@@ -149,8 +168,8 @@ test("section 5: the parameters a snapshot leaves out are the ones snapshot-mode
   const text = section("## 5. A/B snapshots");
   const excluded = tableRows(text).map((row) => backticked(row[0])).filter(Boolean).sort();
   assert.deepEqual(excluded, [...SNAPSHOT_EXCLUDED_IDS].sort(), "excluded parameters in PARAMS.md section 5");
-  assert.equal(PARAM_ROWS.length - excluded.length, 31, "parameters a snapshot holds");
-  assert.match(text, /31 parameters/, "section 5 states the count");
+  assert.equal(PARAM_ROWS.length - excluded.length, 36, "parameters a snapshot holds");
+  assert.match(text, /36 parameters/, "section 5 states the count");
 });
 
 test("the bridge uses the JUCE state helpers named in section 4", () => {
@@ -188,4 +207,13 @@ test("speaker and mic choices are the host's names, read from the preset files",
     [speakerNames.get("generic-12-ceramic"), speakerNames.get("generic-12-alnico"), speakerNames.get("generic-12-highpower"), "Custom"],
     "speaker choices, in builtinSpeakers() order, then Custom",
   );
+});
+
+// The page shows the panel parameters in their own section (params.js GROUPS), in PARAMS.md section 1 order.
+test("the panel parameters form the panels group, in section 1 order", () => {
+  assert.ok(GROUPS.some((g) => g.id === "panels"), "params.js has a panels group");
+  const panels = PARAMS.filter((p) => p.group === "panels").map((p) => p.id);
+  const sectionOrder = PARAM_ROWS.map((r) => r.id).filter((id) => panels.includes(id));
+  assert.deepEqual(panels, ["enablePanels", "panelMaterial", "tolex", "panelBoundary"]);
+  assert.deepEqual(panels, sectionOrder, "the same order as section 1");
 });
