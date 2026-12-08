@@ -173,6 +173,10 @@ struct DriverRadiation {
     //   crossWeight[q] = w_q (α + (1−α) m̂·ẑ) and crossDelay[q] = (z_mouth − z_q)/c for each capsule point in the waveguide.
     std::vector<std::vector<std::vector<cplx>>> crossMouth;
     std::vector<double> crossWeight, crossDelay;
+    // Constant depth (MODEL §8.1): when every capsule point sits at one delay, the inward sum collapses to one phasor,
+    // crossSingleWeight · e^{−jω crossSingleDelay}. The per-bin cost is then O(1), not O(capsule points).
+    bool crossSingle = false;
+    double crossSingleWeight = 0.0, crossSingleDelay = 0.0;
 };
 
 struct RearRadiation {
@@ -661,20 +665,32 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                         }
                         // The anchor solves do not depend on the grid (MODEL §4.2): once per mic position, then bound
                         // to each grid of the aliasing loop.
+                        // Axis-normal disc inside one section (MODEL §10): the closed form needs the centre and the radius only, so the
+                        // key carries them instead of the quadrature points. The tag after α (1 quadrature, 2 closed form) keeps the two
+                        // key spaces disjoint whatever the later entries are.
+                        Vec3 centreLocal = fi.localDir(pose.position - fi.C);
+                        centreLocal.z += gi.baffleFrontZ;
+                        const double capRadius = cfg.mic.model.capsuleRadius;
+                        const bool closedDisc = fronts[i]->discClosedFormApplies(centreLocal, capRadius, axisLocal);
                         std::vector<double> ik{effectiveMounting(cfg, i) == Mounting::RearLoaded ? 1.0 : 0.0,
-                                               axisLocal.x, axisLocal.y, axisLocal.z, alpha};
-                        for (std::size_t q = 0; q < lp.size(); ++q) {
-                            ik.push_back(lp[q].x);
-                            ik.push_back(lp[q].y);
-                            ik.push_back(lp[q].z);
-                            ik.push_back(lw[q]);
+                                               axisLocal.x, axisLocal.y, axisLocal.z, alpha, closedDisc ? 2.0 : 1.0};
+                        if (closedDisc) {
+                            ik.insert(ik.end(), {centreLocal.x, centreLocal.y, centreLocal.z, capRadius});
+                        } else {
+                            for (std::size_t q = 0; q < lp.size(); ++q) {
+                                ik.push_back(lp[q].x);
+                                ik.push_back(lp[q].y);
+                                ik.push_back(lp[q].z);
+                                ik.push_back(lw[q]);
+                            }
                         }
                         const uint64_t intKey = hashDoubles(ik, l1Base);
                         std::shared_ptr<waveguide::FrontPath::InteriorAnchors> ia;
                         if (auto it = impl_->interior.find(intKey); it != impl_->interior.end()) ia = it->second;
                         if (!ia) {
                             ia = std::make_shared<waveguide::FrontPath::InteriorAnchors>(
-                                fronts[i]->interiorMicAnchors(lp, lw, axisLocal, alpha));
+                                closedDisc ? fronts[i]->interiorDiscAnchors(centreLocal, capRadius, axisLocal, alpha)
+                                           : fronts[i]->interiorMicAnchors(lp, lw, axisLocal, alpha));
                             if (impl_->interior.size() >= Impl::kInteriorEntries) impl_->interior.clear();
                             impl_->interior[intKey] = ia;
                         }
@@ -711,15 +727,24 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                         const double axisZ = axisLocal.normalized().z;
                         dr.crossWeight.clear();
                         dr.crossDelay.clear();
-                        double minDepth = 1e9;  // shallowest capsule point below the mouth, m
+                        double minDepth = 1e9, maxDepth = -1e9;  // shallowest and deepest capsule point below the mouth, m
                         for (std::size_t q = 0; q < quad.size(); ++q) {
                             if (!inside[q]) continue;
                             const double depth = std::max(0.0, -fi.apertureLocal(quad[q].position).z);
                             dr.crossWeight.push_back(quad[q].weight * (alpha + (1.0 - alpha) * axisZ));
                             dr.crossDelay.push_back(depth / air.c);
                             minDepth = std::min(minDepth, depth);
+                            maxDepth = std::max(maxDepth, depth);
                         }
                         if (minDepth > 1e8) minDepth = 0.0;
+                        // Constant depth (MODEL §8.1): an axis-normal disc parallel to the mouth puts every point at one delay, so the
+                        // weights add up to one phasor. A spread above a picometre keeps the per-point sum.
+                        dr.crossSingle = !dr.crossWeight.empty() && maxDepth - minDepth <= 1e-12;
+                        if (dr.crossSingle) {
+                            dr.crossSingleWeight = 0.0;
+                            for (const double wq : dr.crossWeight) dr.crossSingleWeight += wq;
+                            dr.crossSingleDelay = 0.5 * (minDepth + maxDepth) / air.c;
+                        }
                         // The disc of this driver's mouth (MODEL §8.1), shared by every other driver's cross path.
                         std::vector<Vec3> disc;
                         std::vector<double> discW;
@@ -1147,8 +1172,12 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 // capsule's pattern weights.
                 const DriverRadiation& dd = rad[duct];
                 cplx g{};
-                for (std::size_t q = 0; q < dd.crossWeight.size(); ++q)
-                    g += dd.crossWeight[q] * std::polar(1.0, -w * dd.crossDelay[q]);
+                if (dd.crossSingle) {
+                    g = dd.crossSingleWeight * std::polar(1.0, -w * dd.crossSingleDelay);
+                } else {
+                    for (std::size_t q = 0; q < dd.crossWeight.size(); ++q)
+                        g += dd.crossWeight[q] * std::polar(1.0, -w * dd.crossDelay[q]);
+                }
                 h += mouthSum * g;
             }
             // Grille transmission at this bin (MODEL §8.6), 1 without a grille. It multiplies the driver field here and the

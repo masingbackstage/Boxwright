@@ -118,6 +118,36 @@ TEST_CASE("engine: warm caches give the bit-identical IR of a cold engine", "[en
     }
 }
 
+TEST_CASE("engine: the 0 cm capsule (closed-form disc anchors) is cache-history independent", "[engine][determinism][closed-form]") {
+    // MODEL §10: an axis-normal disc inside one section takes the closed form, whose anchor entries are keyed apart from the
+    // quadrature's. A warm engine must give the cold engine's bits after a cabinet-width change and back, and after a tilted
+    // capsule (quadrature anchors cached first) must not be served from entries of the other kind.
+    CabinetConfig zero = smallConfig();
+    zero.mic.reference = MicReference::DustCap;
+    zero.mic.distance = 0.0;  // the dust-cap plane, inside the front waveguide (MODEL §4.2 item 3)
+    RenderSpec spec;
+    spec.irLength = 1024;
+
+    IrEngine cold;
+    const IrResult ref = cold.generate(zero, spec);
+    REQUIRE(!ref.ir.empty());
+
+    SECTION("after a cabinet-width change and back") {
+        IrEngine e;
+        CabinetConfig other = zero;
+        other.cabinet.width += 0.05;
+        (void)e.generate(other, spec);
+        CHECK(sameIr(e.generate(zero, spec), ref));
+    }
+    SECTION("after a tilted capsule (quadrature anchors cached first)") {
+        IrEngine e;
+        CabinetConfig tilted = zero;
+        tilted.mic.tiltDeg = 20.0;
+        (void)e.generate(tilted, spec);
+        CHECK(sameIr(e.generate(zero, spec), ref));
+    }
+}
+
 TEST_CASE("engine: a cancelled generate throws and leaves the caches exact", "[engine][determinism][cancel]") {
     const CabinetConfig target = smallConfig();
     RenderSpec spec;
