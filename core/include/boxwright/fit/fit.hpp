@@ -95,8 +95,9 @@ struct FitOptions {
     std::function<void(const std::string&)> progress;  // optional log lines (the CLI writes them to stderr)
 
     // Waveguide anchors every 200 Hz rather than the 20 Hz of WaveguideOptions. Measured on the generic preset (4096
-    // bins, 200 Hz–10 kHz): the 200 Hz and 20 Hz forward curves agree to 0.001 dB, and one evaluation costs about a
-    // quarter as much. The anchors are absolute (MODEL §4.2), so the spacing does not depend on the grid.
+    // bins): the 200 Hz and 20 Hz forward curves agree to 0.003 dB over 200 Hz–10 kHz (unsmoothed), and one full-band
+    // evaluation takes 401 ms against 1322 ms. The anchors are absolute (MODEL §4.2), so the spacing does not depend on
+    // the grid.
     FitOptions() { waveguide.anchorSpacingHz = 200.0; }
 };
 
