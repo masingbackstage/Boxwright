@@ -122,6 +122,8 @@ Solve the real generalized eigenproblem $K\phi = \omega^2 M\phi$ (with real $E$)
 
 Mesh: ≥ 8 elements per bending wavelength at $1.5f_{max}$ (≈ 240 elements, ≈ 730 DOF for a paper 12" cone at $f_{max}$ = 24 kHz). The voice-coil end of the cone is guided radially (radial displacement 0 at the neck; spider + gap). The dense generalized eigen-solve takes ≈ 0.3 s, so the result is cached per speaker preset (§12, layer L0); a speaker change is the only edit that pays it. The preset must be mass-consistent: shell mass + voice-coil mass = $M_{md}$ (the solver derives the voice-coil mass and warns if the shell alone exceeds $M_{md}$).
 
+**Domain check.** The lowest constrained FE mode must be the suspension mode: it must lie within 5 % of $\omega_0 = 1/\sqrt{M_{md}C_{ms}}$ (the same bound as the T/S consistency checks of §2.1 and §3.1). If it does not, the lowest mode is a bending mode of a radiator too flexible for the suspension model (a flat disc of the generic cone material has it at 41.8 Hz instead of 99.8 Hz, with $q_0 = 20\,S_d$), and the input is refused with an error rather than computed. The 5 % bound is a consistency choice, not a physical constant: shipped presets sit at 0.3–0.9 %.
+
 ### 3.3 Explicit modal table (alternative)
 
 A preset may instead give a modal table $\{f_n, \eta_n, m_n, \text{shape}\}$ where shape is either sampled $(s, u_n(s), w_n(s))$ along the meridian or one of the parametric families (n nodal circles, cosine family Gram–Schmidt-orthogonalised against the rigid mode with area weighting). Produced by the fitting tool (§3.5) or literature. Both representations feed the same downstream code.
