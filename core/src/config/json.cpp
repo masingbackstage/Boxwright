@@ -426,7 +426,7 @@ void readEnvironment(const ObjectReader& o, EnvironmentConfig& e) {
 void readModelOptions(const ObjectReader& o, ModelOptions& m) {
     o.number("cavitySwitchHz", m.cavitySwitchHz);
     o.integer("maxCavityModes", m.maxCavityModes);
-    o.integer("waveguideDecimation", m.waveguideDecimation);
+    o.integer("waveguideDecimation", m.waveguideDecimation);  // legacy: read and ignored (MODEL §4.2), never written
     o.integer("waveguideSections", m.waveguideSections);
     o.integer("waveguideMaxModes", m.waveguideMaxModes);
     o.integer("openingPatchesX", m.openingPatchesX);
@@ -597,7 +597,6 @@ json modelOptionsJson(const ModelOptions& m) {
     json j = json::object();
     j["cavitySwitchHz"] = m.cavitySwitchHz;
     j["maxCavityModes"] = m.maxCavityModes;
-    j["waveguideDecimation"] = m.waveguideDecimation;
     j["waveguideSections"] = m.waveguideSections;
     j["waveguideMaxModes"] = m.waveguideMaxModes;
     j["openingPatchesX"] = m.openingPatchesX;

@@ -163,7 +163,6 @@ void requireSameCabinetConfig(const CabinetConfig& a, const CabinetConfig& b) {
 
     CHECK_SAME(model.cavitySwitchHz);
     CHECK_SAME(model.maxCavityModes);
-    CHECK_SAME(model.waveguideDecimation);
     CHECK_SAME(model.waveguideSections);
     CHECK_SAME(model.waveguideMaxModes);
     CHECK_SAME(model.openingPatchesX);
@@ -310,7 +309,6 @@ CabinetConfig makeNonDefaultConfig() {
 
     c.model.cavitySwitchHz = 150.0;
     c.model.maxCavityModes = 500;
-    c.model.waveguideDecimation = 3;
     c.model.waveguideSections = 30;
     c.model.waveguideMaxModes = 20;
     c.model.openingPatchesX = 6;
@@ -362,6 +360,22 @@ TEST_CASE("every CabinetConfig field round-trips through JSON exactly", "[config
     CabinetConfig newer = original;
     newer.schemaVersion = 3;
     CHECK(json(newer).get<CabinetConfig>().schemaVersion == 3);
+}
+
+TEST_CASE("legacy waveguideDecimation is read, ignored and never written", "[config][json]") {
+    // MODEL §4.2: absolute anchors replaced the decimated grid, so the key has no effect. Old files may still carry it:
+    // it loads at any value (a value below 1 used to be refused), and saving no longer writes it.
+    const json legacy = json::parse(R"({"model": {"waveguideDecimation": 0}})");
+    const CabinetConfig c = legacy.get<CabinetConfig>();
+    CHECK(c.model.waveguideDecimation == 0);
+    const json saved = c;
+    CHECK_FALSE(saved.at("model").contains("waveguideDecimation"));
+
+    const fs::path path = scratchFile("legacy-decimation");
+    writeText(path, R"({"schemaVersion": 1, "model": {"waveguideDecimation": 0}})");
+    const CabinetConfig fromFile = loadConfigFile(path.string());
+    CHECK(fromFile.model.waveguideDecimation == 0);
+    fs::remove(path);
 }
 
 TEST_CASE("missing fields keep their defaults and unknown keys are ignored", "[config][json]") {

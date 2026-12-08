@@ -523,7 +523,7 @@ Mic placement parameters: speaker index, $x/y$ offset from cone centre, distance
 
 ### 11.1 Frequency grid
 
-Output length $N_{out}\in[1024, 8192]$ at host rate $f_s$. Grid: $N_{fft} = 4N_{out}$ (minimum), bins $f_k = kf_s/N_{fft}$, $k=0\ldots N_{fft}/2$. $H(0)=0$ (exact: a sealed box radiates nothing at DC; an open box neither). Nyquist bin: real part only. All sub-models are evaluated at $f_k$ (or on a decimated sub-grid with interpolation where stated: §4.2).
+Output length $N_{out}\in[1024, 8192]$ at host rate $f_s$. Grid: $N_{fft} = 4N_{out}$ (minimum), bins $f_k = kf_s/N_{fft}$, $k=0\ldots N_{fft}/2$. $H(0)=0$ (exact: a sealed box radiates nothing at DC; an open box neither). Nyquist bin: real part only. All sub-models are evaluated at $f_k$. The front path is solved exactly at absolute anchors $f_j = j\,\Delta f_a$ and interpolated to $f_k$ by the kernel of §4.2 (no decimated grid; the legacy `waveguideDecimation` key is read and ignored, and never written).
 
 ### 11.2 Inverse transform
 
@@ -577,7 +577,7 @@ Dragging a mic recomputes L3+L4; dragging cabinet width recomputes L2+L3+L4; cha
 | Stage | Estimate |
 |---|---|
 | L2 modal sum (≤ ~300 modes below $f_{trunc}$, ≤ 4 drivers, bins below $f_{switch}$) | 3–6 ms |
-| L1 waveguide (decimated ×4, $N_b\le24$, $N_s\le32$) | 10–25 ms, only on mounting/cutout/speaker change |
+| L1 waveguide (absolute anchors every $\Delta f_a$, $N_b\le24$, $N_s\le32$) | 10–25 ms, only on mounting/cutout/speaker change |
 | L3 histograms + FFTs | 2–5 ms |
 | L4 coupled solve + IFFT | 2–5 ms |
 

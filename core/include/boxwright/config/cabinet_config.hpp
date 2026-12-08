@@ -185,7 +185,9 @@ struct EnvironmentConfig {
 struct ModelOptions {
     double cavitySwitchHz = 0.0;      // f_switch; 0 = auto (MODEL §5.4)
     int maxCavityModes = 600;         // safety cap
-    int waveguideDecimation = 4;      // MODEL §4.2
+    // Legacy, ignored (MODEL §4.2): the front path uses absolute anchors every waveguide.anchorSpacingHz, not a
+    // decimated grid. Old files may still set it (it is read); it is never written and has no effect.
+    int waveguideDecimation = 4;
     int waveguideSections = 28;       // N_s
     int waveguideMaxModes = 24;       // N_b cap
     int openingPatchesX = 4, openingPatchesY = 4;  // MODEL §5.5 default
