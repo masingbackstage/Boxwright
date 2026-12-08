@@ -143,7 +143,8 @@ struct ExternalSize {
 // preset is front-loaded, which is an assumption (see presets/cabinets/README.md). The panel material is birch ply
 // throughout: it reaches the IR only when panels are enabled (MODEL §9.1), and the presets leave them off.
 CabinetPreset makeCabinet(std::string id, std::string name, std::string provenance, std::string note, Layout layout,
-                          ExternalSize size, BackType back, SpeakerPreset speaker, bool grilleCloth) {
+                          ExternalSize size, BackType back, SpeakerPreset speaker, bool grilleCloth,
+                          double slantAngleDeg = 0.0) {
     CabinetPreset p;
     p.id = std::move(id);
     p.name = std::move(name);
@@ -153,6 +154,7 @@ CabinetPreset makeCabinet(std::string id, std::string name, std::string provenan
 
     CabinetConfig& c = p.config;
     c.cabinet.layout = layout;
+    c.cabinet.slantAngleDeg = slantAngleDeg;  // nonzero only for the slanted layout (MODEL §5.6.7(iii))
     c.cabinet.width = size.width;
     c.cabinet.height = size.height;
     c.cabinet.depth = size.depth;
@@ -222,6 +224,15 @@ std::vector<CabinetPreset> builtinCabinets() {
                     "Unsourced placeholder: the size is layouts.cpp's default for the oversized 4x12. Generic high-power "
                     "speaker.",
                     Layout::L4x12Oversized, {0.80, 0.82, 0.38}, BackType::Closed, highPower, false),
+        // Appended last so that the earlier presets keep their indices. The size is the 1960A listing (the angled model).
+        // The 15 degree slant is generic: no official drawing was found, and two unofficial sources give about 11 to 15 degrees.
+        makeCabinet("generic-4x12-slant-closed", "4x12 slanted closed cabinet, generic / approximated",
+                    "generic / approximated: size from the Marshall 1960A 4x12 angled listing (770 x 755 x 365 mm); "
+                    "the 15 degree upper baffle is a generic angle, because no official drawing was found and unofficial "
+                    "sources give 11 to 15 degrees",
+                    "Closed back assumed. The listing does not state the construction. The upper half of the front baffle "
+                    "leans back 15 degrees from mid-height (MODEL 5.6.1). Generic high-power speaker.",
+                    Layout::L4x12Slant, {0.77, 0.755, 0.365}, BackType::Closed, highPower, false, 15.0),
     };
 }
 

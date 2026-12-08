@@ -105,9 +105,9 @@ void checkTest6(const presets::CabinetPreset& p) {
 
 }  // namespace
 
-TEST_CASE("the seven cabinet presets have unique ids and generic names and provenance", "[config][presets][cabinet]") {
+TEST_CASE("the eight cabinet presets have unique ids and generic names and provenance", "[config][presets][cabinet]") {
     const std::vector<presets::CabinetPreset> cabinets = presets::builtinCabinets();
-    REQUIRE(cabinets.size() == std::size_t{7});
+    REQUIRE(cabinets.size() == std::size_t{8});
     std::set<std::string> ids;
     for (const presets::CabinetPreset& p : cabinets) {
         INFO(p.id);
@@ -117,7 +117,7 @@ TEST_CASE("the seven cabinet presets have unique ids and generic names and prove
         CHECK(!p.provenance.empty());
         CHECK(p.id.find("generic-") == 0);
     }
-    CHECK(ids.size() == std::size_t{7});
+    CHECK(ids.size() == std::size_t{8});
 }
 
 TEST_CASE("the cabinet presets cover the layouts and back types", "[config][presets][cabinet]") {
@@ -139,12 +139,13 @@ TEST_CASE("the cabinet presets cover the layouts and back types", "[config][pres
         }
     }
     CHECK(open == 2);
-    CHECK(closed == 4);
+    CHECK(closed == 5);
     CHECK(halfOpen == 1);
     CHECK(oneByTwelve == 2);
     CHECK(twoByTwelve == 3);
     CHECK(fourByTwelve == 1);
     CHECK(oversized == 1);
+    CHECK(slanted == 1);
 }
 
 TEST_CASE("each cabinet preset validates", "[config][presets][cabinet]") {

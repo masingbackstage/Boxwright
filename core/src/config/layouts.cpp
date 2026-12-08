@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "boxwright/math/types.hpp"
 #include "boxwright/physics/materials.hpp"
 
 namespace bw {
@@ -208,6 +209,70 @@ std::vector<std::string> validate(const CabinetConfig& c) {
                     "driver " + std::to_string(i) + " and driver " + std::to_string(j) +
                         " cutouts overlap (centre distance " + num(centreDistance) + " m < 2 x cutoutRadius)");
         }
+    }
+
+    // --- slanted cabinet (MODEL §5.6.7): scope, angle, admissible cross-section Ω (§5.6.1), cutouts and rear disks (§5.6.3).
+    // The config module cannot use the cavity module, so these closed forms repeat the cavity's geometry; the cavity still
+    // throws on the same conditions if it is built directly.
+    if (cab.layout == Layout::L4x12Slant) {
+        require(cab.backType == BackType::Closed,
+                "layout 4x12-slant needs a closed back: open and half-open backs are not built on the prism (MODEL §5.6.7(i))");
+        require(!c.model.enablePanels, "layout 4x12-slant does not support panels (MODEL §5.6.7(ii))");
+        const double th = cab.slantAngleDeg;
+        const bool angleOk = th >= 0.0 && th < 90.0;  // NaN fails both comparisons
+        require(angleOk, "cabinet.slantAngleDeg must lie in [0, 90) degrees (got " + num(th) + ")");
+        if (angleOk) {
+            const double t = th * kPi / 180.0;
+            const double cosT = std::cos(t), tanT = std::tan(t);
+            // Admissibility (MODEL §5.6.1): L_y2 > 0 and L_z > h_3, which are the conditions z_Q3 > z_Q4 and H/2 − t_b tan(θ/2) > t_w.
+            const double Ly2 = 0.5 * H - tw - tb * std::tan(0.5 * t);
+            const double h3 = (0.5 * H - tw) * tanT + tb * (1.0 / cosT - 1.0);
+            require(Ly2 > 0.0, "the slanted cross-section needs H/2 - t_b tan(θ/2) > t_w (got L_y2 = " + num(Ly2) +
+                                   " m; MODEL §5.6.1)");
+            require(Lz > h3, "the slanted cross-section needs L_z > h_3 (got L_z = " + num(Lz) + " m, h_3 = " + num(h3) +
+                                 " m; MODEL §5.6.1)");
+            if (Ly2 > 0.0 && Lz > h3) {
+                // Ω in the internal frame (§5.1): (0,0), (L_y2,0), (L_y,h_3), (L_y,L_z), (0,L_z), counter-clockwise.
+                const double vy[5] = {0.0, Ly2, Ly, Ly, 0.0};
+                const double vz[5] = {0.0, 0.0, h3, Lz, Lz};
+                const auto inside = [&](double py, double pz) {
+                    for (int k = 0; k < 5; ++k) {
+                        const int k1 = (k + 1) % 5;
+                        const double ex = vy[k1] - vy[k], ez = vz[k1] - vz[k];
+                        const double dist = (ex * (pz - vz[k]) - ez * (py - vy[k])) / std::hypot(ex, ez);
+                        if (dist < -1e-12) return false;
+                    }
+                    return true;
+                };
+                const double hinge = 0.5 * H;
+                const double rDisk = std::sqrt(c.speaker.Sd / kPi);  // a = √(S_d/π), as the cavity's rear disk (§5.2)
+                for (std::size_t i = 0; i < drivers.size(); ++i) {
+                    const DriverPlacement& d = drivers[i];
+                    const std::string who = "driver " + std::to_string(i);
+                    // A cutout that crosses the hinge line would cut both baffle planes (MODEL §5.6.7(v)).
+                    require(std::fabs(d.y - hinge) >= a,
+                            who + " cutout crosses the hinge line y = H/2 (MODEL §5.6.7(v))");
+                    // Rear-face centre and tangent (MODEL §5.6.3) in the internal frame (§5.1), as prism::rearFrame forms them.
+                    double nY = 0.0, nZ = 1.0, tY = 1.0, tZ = 0.0, zOut = 0.0;
+                    if (d.y >= hinge) {
+                        nY = std::sin(t);
+                        nZ = cosT;
+                        tY = cosT;
+                        tZ = -std::sin(t);
+                        zOut = -(d.y - hinge) * tanT;
+                    }
+                    const double fy = d.y - tb * nY - tw;
+                    const double fz = -(zOut - tb * nZ + tb);
+                    // The disk is inside the convex Ω iff both ends of its diameter are (a segment in a convex set).
+                    const double ty = tY, tz = -tZ;
+                    const bool ends = inside(fy + rDisk * ty, fz + rDisk * tz) && inside(fy - rDisk * ty, fz - rDisk * tz);
+                    require(ends, who + " rear disk is not inside the slanted cross-section (MODEL §5.6.7(v))");
+                }
+            }
+        }
+    } else {
+        require(cab.slantAngleDeg == 0.0,
+                "cabinet.slantAngleDeg applies only to layout 4x12-slant (got " + num(cab.slantAngleDeg) + ")");
     }
 
     // --- wiring: series-parallel is two or more equal series strings in parallel, so it needs an even count of at least 4

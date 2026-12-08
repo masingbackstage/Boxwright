@@ -1,6 +1,6 @@
 # Cabinet presets
 
-Seven built-in cabinets, defined in `core/src/config/presets.cpp` (`builtinCabinets()`). Each JSON file in this folder is a
+Eight built-in cabinets, defined in `core/src/config/presets.cpp` (`builtinCabinets()`). Each JSON file in this folder is a
 full `CabinetConfig` that `bw::loadConfigFile` loads and validates, with a `preset` object beside it (`id`, `name`,
 `provenance`, `note`, `generic`).
 
@@ -26,6 +26,7 @@ amp output resistance and wiring (auto).
 | `generic-2x12-half-open-combo` | 2x12 half-open combo, generic / approximated | 704 × 566 × 262 | 2x12 | half-open (assumed) | alnico | Vox AC30 combo |
 | `generic-4x12-closed` | 4x12 straight closed cabinet, generic / approximated | 770 × 755 × 365 | 4x12 | closed | high-power | Marshall 1960A (angled model) |
 | `generic-4x12-oversized-closed` | 4x12 oversized closed cabinet, generic / approximated | 800 × 820 × 380 | 4x12-oversized | closed | high-power | none: the layout default size |
+| `generic-4x12-slant-closed` | 4x12 slanted closed cabinet, generic / approximated | 770 × 755 × 365 | 4x12-slant | closed (assumed) | high-power | Marshall 1960A (angled), size; the 15° slant is generic |
 
 Per-preset values that differ from the common settings:
 
@@ -36,6 +37,8 @@ Per-preset values that differ from the common settings:
   internal height, flush with the top of the back (MODEL §5.5). The plugin builds the same geometry from its
   "opening height" control.
 - **Backs of open cabinets** have no back panel; the back thickness is unused (MODEL §5.1).
+- **Slant** (`generic-4x12-slant-closed`): the upper half of the front baffle leans back 15° from mid-height (MODEL §5.6.1),
+  and the two upper drivers sit on that tilted plane. The angle is generic, not measured: see the sources below.
 
 ## What is approximated or assumed
 
@@ -56,6 +59,11 @@ Per-preset values that differ from the common settings:
 - **4x12 oversized closed** has no listing source. Its size is the layout default from `layouts.cpp`
   (0.80 × 0.82 × 0.38 m), so it is an unsourced placeholder. A standard-size Mesa Rectifier 4x12 listing (76.5 × 83.5 ×
   36.2 cm) was found, but it is not an oversized cabinet, so it was not used.
+- **4x12 slanted closed** takes the size of the 1960A angled listing, as the straight preset does, and the back is assumed
+  closed. Its **15° slant is generic** ("generic / approximated"). No official Marshall drawing or measured baffle angle
+  was found. The sources below give different figures: one guitar-gear article gives about 15°, and one DIY replica build
+  guide gives 11° for the upper pair. Those figures come from search-result summaries, and I did not check the full
+  pages. 15° is within the admissible range (MODEL §5.6.7(iv)). A measured angle should replace it when one is found.
 
 ## Sources
 
@@ -74,6 +82,10 @@ used is the one in the table.
   <https://reverb.com/item/10548791-vox-ac30c2x-2x12-combo-guitar-amplifier-with-celestion-blue-alnico-speakers>.
 - Marshall 1960A 4x12 (angled): <https://www.marshall.com/us/en/product/1960a-4x12-angled-cabinet?pid=1007269> gives
   about 77 × 75.5 × 36.5 cm.
+- Slant angle (unverified, from search-result summaries): a guitar-gear article on the 1960A,
+  <https://guitargangsters.net/0a0ddcbc369a-guitargangsters-rank451-marshall-1960a-4x12-cabinet/>, puts the upper baffle's
+  tilt at about 15°. A DIY replica build guide, <https://www.edwinj.com/how-to-build-a-1960a-marshall-4x12-replica-guitar-speaker-cabinet/>,
+  gives 11° for the upper pair of speakers.
 
 ## Known limit: half-open validation
 

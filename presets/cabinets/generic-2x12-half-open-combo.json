@@ -33,6 +33,7 @@
     "openingCenterY": 0.4684999999999999,
     "openingHeight": 0.15899999999999997,
     "openingWidth": 0.6679999999999999,
+    "panelBoundary": "simply-supported",
     "slantAngleDeg": 0.0,
     "tolex": true,
     "wallThickness": 0.018,
