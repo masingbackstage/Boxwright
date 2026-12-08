@@ -223,10 +223,10 @@ TEST_CASE("plugin: a mono bus is accepted and processed through its channel", "[
     mono.outputBuses.add(juce::AudioChannelSet::mono());
     REQUIRE(h.processor.isBusesLayoutSupported(mono));
 
-    juce::AudioProcessor::BusesLayout mismatched = mono;
-    mismatched.outputBuses.clear();
-    mismatched.outputBuses.add(juce::AudioChannelSet::stereo());
-    REQUIRE_FALSE(h.processor.isBusesLayoutSupported(mismatched));
+    juce::AudioProcessor::BusesLayout stereoToMono;
+    stereoToMono.inputBuses.add(juce::AudioChannelSet::stereo());
+    stereoToMono.outputBuses.add(juce::AudioChannelSet::mono());
+    REQUIRE_FALSE(h.processor.isBusesLayoutSupported(stereoToMono));
 
     juce::AudioBuffer<float> buffer(1, 512);
     juce::MidiBuffer midi;
@@ -235,6 +235,47 @@ TEST_CASE("plugin: a mono bus is accepted and processed through its channel", "[
         h.processor.processBlock(buffer, midi);
     }
     for (int i = 0; i < 512; ++i) REQUIRE(buffer.getSample(0, i) == Catch::Approx(kStubGain).margin(1e-4f));
+}
+
+TEST_CASE("plugin: a mono input on a stereo output gives the processed signal on both channels", "[plugin][processor][mono]") {
+    Harness h;
+    juce::AudioProcessor::BusesLayout monoToStereo;
+    monoToStereo.inputBuses.add(juce::AudioChannelSet::mono());
+    monoToStereo.outputBuses.add(juce::AudioChannelSet::stereo());
+    REQUIRE(h.processor.isBusesLayoutSupported(monoToStereo));
+    REQUIRE(h.processor.setBusesLayout(monoToStereo));
+    REQUIRE(h.processor.getTotalNumInputChannels() == 1);
+    REQUIRE(h.processor.getTotalNumOutputChannels() == 2);
+    h.processor.prepareToPlay(48000.0, 512);
+    const RenderRequest expected = h.processor.currentRequest();
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == expected.hash; });
+
+    // The host hands a buffer of max(in, out) channels; channel 1 holds no input, so it is filled with junk here.
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    for (int block = 0; block < 4; ++block) {
+        for (int i = 0; i < 512; ++i) {
+            buffer.setSample(0, i, 1.0f);
+            buffer.setSample(1, i, 123.0f);
+        }
+        h.processor.processBlock(buffer, midi);
+    }
+    for (int i = 0; i < 512; ++i) {
+        REQUIRE(buffer.getSample(0, i) == Catch::Approx(kStubGain).margin(1e-4f));
+        REQUIRE(buffer.getSample(1, i) == buffer.getSample(0, i));
+    }
+
+    // Under bypass the dry mono input reaches both outputs.
+    setParameter(h.processor, "bypass", 1.0f);
+    for (int i = 0; i < 512; ++i) {
+        buffer.setSample(0, i, 0.25f);
+        buffer.setSample(1, i, 123.0f);
+    }
+    h.processor.processBlock(buffer, midi);
+    for (int i = 0; i < 512; ++i) {
+        REQUIRE(buffer.getSample(0, i) == 0.25f);
+        REQUIRE(buffer.getSample(1, i) == 0.25f);
+    }
 }
 
 TEST_CASE("plugin: the plugin adds no latency, and its tail is one IR length", "[plugin][processor]") {

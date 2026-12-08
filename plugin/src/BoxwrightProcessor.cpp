@@ -141,8 +141,13 @@ void BoxwrightProcessor::releaseResources() {}
 bool BoxwrightProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
     const auto& in = layouts.getMainInputChannelSet();
     const auto& out = layouts.getMainOutputChannelSet();
-    if (in != out) return false;
-    return in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
+    // Mono -> mono, stereo -> stereo (dual mono, the same IR on both channels), and mono -> stereo: one guitar track
+    // into a stereo bus. The cabinet IR is one mono response (MODEL §11), so mono -> stereo gives the same signal on
+    // both outputs; it is a routing convenience, not a stereo cabinet model.
+    const bool monoOrStereoIn = in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
+    if (!monoOrStereoIn) return false;
+    if (in == out) return true;
+    return in == juce::AudioChannelSet::mono() && out == juce::AudioChannelSet::stereo();
 }
 
 void BoxwrightProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
@@ -163,13 +168,19 @@ void BoxwrightProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
         audioOffline_ = offline;
         audioBypassed_ = values.bypass;
     }
-    if (values.bypass) return;
+    // Mono in, stereo out: channel 1 carries no input (JUCE leaves it undefined), so the result of channel 0 is copied there,
+    // dry under bypass and processed otherwise. Only channel 0 is convolved.
+    const bool monoToStereo = getTotalNumInputChannels() == 1 && buffer.getNumChannels() >= 2;
+    if (values.bypass) {
+        if (monoToStereo) buffer.copyFrom(1, 0, buffer, 0, 0, buffer.getNumSamples());
+        return;
+    }
 
     // PARAMS.md §1: mix is dry/wet, outputGain is post-convolution gain. Neither is part of the IR.
     mix_.setTargetValue(values.mixPct * 0.01f);
     gain_.setTargetValue(gainDbToLinear(values.outputGainDb));
 
-    const int channelCount = std::min(buffer.getNumChannels(), 2);
+    const int channelCount = monoToStereo ? 1 : std::min(buffer.getNumChannels(), 2);
     const int total = buffer.getNumSamples();
     float* mixRamp = mixRamp_.data();
     float* gainRamp = gainRamp_.data();
@@ -190,6 +201,7 @@ void BoxwrightProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mi
             }
         }
     }
+    if (monoToStereo) buffer.copyFrom(1, 0, buffer, 0, 0, total);
 }
 
 juce::AudioProcessorEditor* BoxwrightProcessor::createEditor() {

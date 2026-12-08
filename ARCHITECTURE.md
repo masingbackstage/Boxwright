@@ -80,7 +80,7 @@ cabgen calibrate measured.wav cab.json   # phase 5
 
 - `AudioProcessorValueTreeState` holds every physical parameter (automatable). Non-scalar state — custom speaker preset data, custom driver positions, A/B snapshots — lives in a child `ValueTree` of the same state, saved with `stateVersion` and migrated on load.
 - `ParamMapper`: APVTS snapshot → `CabinetConfig` (unit conversion cm→m etc. happens only here).
-- Mono-in/mono-out and stereo (dual-mono, same IR) bus layouts.
+- Bus layouts: mono→mono, stereo→stereo (dual mono, the same IR on both channels) and mono→stereo (channel 0 is convolved and copied to both outputs; the IR is one mono response, so this is routing, not a stereo cabinet).
 
 ### 4.2 IR worker (never on the audio thread)
 
