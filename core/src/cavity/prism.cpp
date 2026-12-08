@@ -39,8 +39,10 @@ RearFrame rearFrame(const CabinetConfig& c, const DriverPlacement& d) {
 CrossModes buildCrossModes(const CabinetConfig& c, double c0, double fTrunc, bool solve) {
     CrossModes cm;
     cm.section = slantSection(c);
-    // Element edge h ≤ λ₁/5 with λ₁ = c/f₁ (MODEL §5.6.2). The mesh also carries the rear-face points.
-    cm.mesh = buildSectionMesh(cm.section, c0 / (5.0 * fTrunc));
+    // Element edge h ≤ λ₁/10 with λ₁ = c/f₁ (MODEL §5.6.2). λ₁/5 left a κ error of 5.8e-4 near 2.8 kHz, which moved the
+    // high-Q rear-impedance peaks by 3.4e-2 of max|Z11| against the rectangle at θ = 0 (§16 row 26). The mesh also carries the
+    // rear-face points.
+    cm.mesh = buildSectionMesh(cm.section, c0 / (10.0 * fTrunc));
     const std::size_t nNodes = cm.mesh.nodes.size();
     if (!solve) {
         cm.kappa.assign(1, 0.0);
