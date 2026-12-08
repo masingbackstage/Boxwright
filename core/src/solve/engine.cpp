@@ -71,6 +71,57 @@ synth::NormMode toNorm(Normalization n) {
     }
 }
 
+// Plane tolerance (m) for the microphone against the aperture planes: heights come from differences of the cabinet
+// geometry, so a capsule placed at a baffle plane reaches it only up to rounding.
+constexpr double kMicPlaneTol = 1e-9;
+// Mouth-disc quadrature of the cross path (MODEL §8.1): radial Gauss–Legendre × uniform azimuth.
+constexpr int kMouthRadial = 6;
+constexpr int kMouthAzimuth = 12;
+
+// Gauss–Legendre nodes and weights on [−1, 1] (Newton iteration on P_n; deterministic, no tables).
+void gaussLegendre(int n, std::vector<double>& x, std::vector<double>& wt) {
+    x.assign(static_cast<std::size_t>(n), 0.0);
+    wt.assign(static_cast<std::size_t>(n), 0.0);
+    for (int i = 0; i < n; ++i) {
+        double z = std::cos(kPi * (i + 0.75) / (n + 0.5));
+        double dp = 1.0;
+        for (int iter = 0; iter < 100; ++iter) {
+            double p1 = 1.0, p2 = 0.0;
+            for (int j = 1; j <= n; ++j) {
+                const double p3 = p2;
+                p2 = p1;
+                p1 = ((2.0 * j - 1.0) * z * p2 - (j - 1.0) * p3) / j;
+            }
+            dp = n * (z * p1 - p2) / (z * z - 1.0);
+            const double dz = p1 / dp;
+            z -= dz;
+            if (std::abs(dz) < 1e-15) break;
+        }
+        x[static_cast<std::size_t>(i)] = z;
+        wt[static_cast<std::size_t>(i)] = 2.0 / ((1.0 - z * z) * dp * dp);
+    }
+}
+
+// Points on the disc of radius a at the plane of `centre`, with weights summing to 1: Σ_q w_q p(x_q) is the average of
+// p over the disc, the plane-mode projection of the mouth field (MODEL §8.1). Radial nodes carry the r dr measure.
+void mouthQuadrature(const Vec3& centre, double a, std::vector<radiation::FieldPoint>& pts, std::vector<double>& w) {
+    std::vector<double> x, wt;
+    gaussLegendre(kMouthRadial, x, wt);
+    pts.clear();
+    w.clear();
+    for (int k = 0; k < kMouthRadial; ++k) {
+        const std::size_t kk = static_cast<std::size_t>(k);
+        const double r = 0.5 * a * (1.0 + x[kk]);
+        const double radialW = 0.5 * a * wt[kk] * r;  // ∫ f(r) r dr ≈ Σ radialW · f(r)
+        for (int l = 0; l < kMouthAzimuth; ++l) {
+            const double phi = kTwoPi * static_cast<double>(l) / kMouthAzimuth;
+            pts.push_back(radiation::FieldPoint{
+                Vec3{centre.x + r * std::cos(phi), centre.y + r * std::sin(phi), centre.z}, Vec3{0.0, 0.0, -1.0}});
+            w.push_back(radialW * 2.0 / (a * a * kMouthAzimuth));
+        }
+    }
+}
+
 // Per-driver radiation transfer to the microphone (all diaphragm quadrature points already summed with
 // weights and pattern-combined: H contribution = Σ_m U_ap,m · mic[m]).
 struct DriverRadiation {
@@ -79,6 +130,11 @@ struct DriverRadiation {
     std::vector<cplx> diffractionMic;            // [k] mic output per unit aperture volume velocity
     std::vector<cplx> interiorOp;                // interior case: [k·M + n] mic output per unit modal velocity
     double minDelay = 1e9;
+    // Cross paths into this waveguide, set on the driver whose waveguide holds the capsule (MODEL §8.1):
+    //   crossMouth[j][m][k]: pressure at this mouth per unit aperture velocity of profile m of driver j (disc average);
+    //   crossWeight[q] = w_q (α + (1−α) m̂·ẑ) and crossDelay[q] = (z_mouth − z_q)/c for each capsule point in the waveguide.
+    std::vector<std::vector<std::vector<cplx>>> crossMouth;
+    std::vector<double> crossWeight, crossDelay;
 };
 
 struct RearRadiation {
@@ -272,6 +328,7 @@ struct IrEngine::Impl {
         std::vector<DriverRadiation> drivers;
         RearRadiation rear;
         std::vector<std::string> warnings;  // re-emitted on every hit, once per generate
+        int duct = -1;                      // driver whose waveguide holds the capsule (MODEL §8.1), or −1
     };
     GridCache<Radiation> rad;  // L3 × grid
     // Panel layers (MODEL §9.6): the wall geometry on the grid (plate modes, S, I, Z_a, G_n) and the mode transfers per
@@ -491,15 +548,30 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 const auto quad = mic::diaphragmQuadrature(pose, cfg.mic.model.capsuleRadius);
                 const double alpha = cfg.mic.model.pattern;
 
+                // Driver centres in the cabinet frame (z = 0 at the baffle front plane) and the waveguide that holds the
+                // capsule (MODEL §4.2, §8.1): the capsule is inside a driver's front waveguide when it lies on or behind that
+                // driver's aperture plane and within the aperture radius. The apertures are disjoint, so at most one driver
+                // qualifies; `duct` is that driver or −1.
+                std::vector<Vec3> centres(static_cast<std::size_t>(Nd));
+                for (int i = 0; i < Nd; ++i) {
+                    const auto& gi = fronts[i]->geometry();
+                    centres[static_cast<std::size_t>(i)] =
+                        Vec3{cfg.cabinet.drivers[i].x, cfg.cabinet.drivers[i].y, gi.apertureZ - gi.baffleFrontZ};
+                }
+                int duct = -1;
+                for (int i = 0; i < Nd && duct < 0; ++i) {
+                    const Vec3& c = centres[static_cast<std::size_t>(i)];
+                    const Vec3 rel = pose.position - Vec3{c.x, c.y, 0.0};
+                    const bool onOrBehind = pose.position.z <= c.z + kMicPlaneTol;
+                    if (onOrBehind && std::hypot(rel.x, rel.y) < fronts[i]->geometry().apertureRadius) duct = i;
+                }
+                radAll->duct = duct;
                 for (int i = 0; i < Nd; ++i) {
                     DriverRadiation& dr = (*radv)[i];
                     const auto& gi = fronts[i]->geometry();
-                    const Vec3 centre{cfg.cabinet.drivers[i].x, cfg.cabinet.drivers[i].y, gi.apertureZ - gi.baffleFrontZ};
+                    const Vec3 centre = centres[static_cast<std::size_t>(i)];
                     const int Nap = fronts[i]->numApertureModes();
-                    // Interior case: the capsule centre lies behind this driver's aperture plane.
-                    const Vec3 rel = pose.position - Vec3{centre.x, centre.y, 0.0};
-                    const double rr = std::hypot(rel.x, rel.y);
-                    dr.interior = pose.position.z < centre.z && rr < gi.apertureRadius;
+                    dr.interior = i == duct;
                     if (dr.interior) {
                         // Interior field (MODEL §4.2 item 3): diaphragm quadrature and pattern combined into one
                         // modal operator per bin; the local frame shares the cabinet axes (z offset only).
@@ -554,6 +626,68 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                             }
                             dr.minDelay = dmin < 1e8 ? dmin / air.c : 0.0;
                         }
+                        // Cross paths (MODEL §8.1): every other driver reaches this capsule only through this mouth. Capsule
+                        // points outside the waveguide are left out, as in the interior field.
+                        std::vector<char> inside(quad.size(), 1);
+                        for (const std::size_t q : outside) inside[q] = 0;
+                        const double axisZ = pose.axis.normalized().z;
+                        dr.crossWeight.clear();
+                        dr.crossDelay.clear();
+                        double minDepth = 1e9;  // shallowest capsule point below the mouth, m
+                        for (std::size_t q = 0; q < quad.size(); ++q) {
+                            if (!inside[q]) continue;
+                            const double depth = std::max(0.0, centre.z - quad[q].position.z);
+                            dr.crossWeight.push_back(quad[q].weight * (alpha + (1.0 - alpha) * axisZ));
+                            dr.crossDelay.push_back(depth / air.c);
+                            minDepth = std::min(minDepth, depth);
+                        }
+                        if (minDepth > 1e8) minDepth = 0.0;
+                        dr.crossMouth.assign(static_cast<std::size_t>(Nd), {});
+                        for (int j = 0; j < Nd; ++j) {
+                            if (j == i) continue;
+                            const auto& gj = fronts[j]->geometry();
+                            const Vec3& cj = centres[static_cast<std::size_t>(j)];
+                            // Driver j radiates into z > z_j only, so its path reaches this mouth only if the mouth lies on
+                            // or above its plane (MODEL §8.1).
+                            if (centre.z - cj.z < -kMicPlaneTol) {
+                                radAll->warnings.push_back("the aperture of driver " + std::to_string(j) +
+                                                           " lies in front of the mouth of driver " + std::to_string(i) +
+                                                           ": its path into that waveguide is omitted (MODEL §8.1, §15)");
+                                continue;
+                            }
+                            // Mouth points on the plane of disc j: the mouth plane itself for coplanar apertures, which is the
+                            // on-plane limit d → 0+ of MODEL §8.1.
+                            std::vector<radiation::FieldPoint> mouthPts;
+                            std::vector<double> mouthW;
+                            mouthQuadrature(Vec3{centre.x, centre.y, std::max(centre.z, cj.z)}, gi.apertureRadius, mouthPts,
+                                            mouthW);
+                            radiation::PlanarAperture apj;
+                            apj.centre = cj;
+                            apj.radius = gj.apertureRadius;
+                            apj.profiles = fronts[j]->apertureProfiles();
+                            dr.crossMouth[static_cast<std::size_t>(j)] =
+                                radiation::radiateApertureToMic(apj, mouthPts, mouthW, 1.0, grid, air).output;
+                            // Onset (MODEL §11.3): the shortest cross path runs from disc j to the mouth (distance
+                            // sqrt(d² + g²): plane separation d, lateral gap g between the discs) and then inward to the
+                            // shallowest capsule point. Every cross path is at least this long.
+                            const double dPlane = std::max(0.0, centre.z - cj.z);
+                            const double lateral = std::hypot(centre.x - cj.x, centre.y - cj.y);
+                            const double gap = std::max(0.0, lateral - gi.apertureRadius - gj.apertureRadius);
+                            dr.minDelay = std::min(dr.minDelay, (std::hypot(dPlane, gap) + minDepth) / air.c);
+                        }
+                        continue;
+                    }
+                    // A capsule held by another waveguide is reached only through that mouth (MODEL §8.1): no direct path.
+                    if (duct >= 0) continue;
+                    // Zero placeholders keep the field sum's indexing when the direct path is omitted below.
+                    dr.apertureMic.assign(Nap, std::vector<cplx>(K, cplx{}));
+                    dr.diffractionMic.assign(K, cplx{});
+                    if (pose.position.z < centre.z - kMicPlaneTol) {
+                        // Behind this driver's plane outside every waveguide: the baffle shields the capsule from this
+                        // driver's field, so no direct path exists (MODEL §8.1).
+                        radAll->warnings.push_back("capsule lies behind the baffle plane of driver " + std::to_string(i) +
+                                                   " outside every waveguide: that driver's field cannot reach it and is "
+                                                   "not modelled");
                         continue;
                     }
                     radiation::PlanarAperture ap;
@@ -864,6 +998,10 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
 
             // Field at the microphone.
             cplx h{};
+            // Cross paths (MODEL §8.1): the other drivers' aperture velocities, summed at the mouth of the waveguide that
+            // holds the capsule, then carried inward to the capsule points below.
+            cplx mouthSum{};
+            const int duct = radHit->duct;
             for (int i = 0; i < Nd; ++i) {
                 // Modal velocities a = A(Bl I φ_vc − q P_i); aperture velocities U = T a.
                 const ModalReduction& R = *reds[i];
@@ -882,12 +1020,25 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 for (int m = 0; m < Nap; ++m) {
                     const cplx um = BlI * R.tPhi[k * Nap + m] - Prs[i] * R.tQ[k * Nap + m];
                     if (m == 0) uAp0 = um;
-                    h += um * dr.apertureMic[m][k];
+                    if (duct >= 0) {
+                        if (!rad[duct].crossMouth[i].empty()) mouthSum += um * rad[duct].crossMouth[i][m][k];
+                    } else {
+                        h += um * dr.apertureMic[m][k];
+                    }
                 }
-                if (cfg.model.enableDiffraction) {
+                if (duct < 0 && cfg.model.enableDiffraction) {
                     const double ra = fronts[i]->geometry().apertureRadius;
                     h += uAp0 * (kPi * ra * ra) * dr.diffractionMic[k];
                 }
+            }
+            if (duct >= 0) {
+                // Inward propagation of the mouth pressure to each capsule point: e^{−jωΔ/c} (MODEL §8.1), summed with the
+                // capsule's pattern weights.
+                const DriverRadiation& dd = rad[duct];
+                cplx g{};
+                for (std::size_t q = 0; q < dd.crossWeight.size(); ++q)
+                    g += dd.crossWeight[q] * std::polar(1.0, -w * dd.crossDelay[q]);
+                h += mouthSum * g;
             }
             // Grille transmission at this bin (MODEL §8.6), 1 without a grille. It multiplies the driver field here and the
             // baffle paths of the panels below, and nothing else.
