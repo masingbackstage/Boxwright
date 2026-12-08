@@ -50,7 +50,9 @@ void addBool(Layout& layout, ParamIndex p, const char* name, bool defaultValue) 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     Layout layout;
 
-    addChoice(layout, ParamIndex::layout, "Layout", stringArray({"1x12", "2x12", "4x12", "4x12 oversized", "Custom"}), 0);
+    // The choice "4x12 slanted" is index 5 and was appended in state version 3 (PARAMS.md §1).
+    addChoice(layout, ParamIndex::layout, "Layout",
+              stringArray({"1x12", "2x12", "4x12", "4x12 oversized", "Custom", "4x12 slanted"}), 0);
     addFloat(layout, ParamIndex::width, "Width", {25.0f, 120.0f}, 51.0f, "cm");
     addFloat(layout, ParamIndex::height, "Height", {25.0f, 100.0f}, 46.0f, "cm");
     addFloat(layout, ParamIndex::depth, "Depth", {15.0f, 60.0f}, 27.0f, "cm");
@@ -90,6 +92,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     addFloat(layout, ParamIndex::outputGain, "Output gain", {-24.0f, 24.0f}, 0.0f, "dB");
     addFloat(layout, ParamIndex::mix, "Mix", {0.0f, 100.0f}, 100.0f, "%");
     addBool(layout, ParamIndex::bypass, "Bypass", false);
+
+    // Version 3 (PARAMS.md §1). The slant angle is the core's [0, 90) degrees; the slider stops at 89.9 because the core rejects 90
+    // itself. The core rejects a nonzero angle on any other layout, so the mapper sends it only with the slanted layout.
+    addFloat(layout, ParamIndex::slantAngle, "Slant angle", {0.0f, 89.9f}, 0.0f, "deg");
+    // Panels (MODEL §9): off by default, since they add about 3 s to each regeneration (PARAMS.md §1).
+    addBool(layout, ParamIndex::enablePanels, "Panel vibration", false);
+    addChoice(layout, ParamIndex::panelMaterial, "Panel material", stringArray(panelMaterialChoiceLabels()), 0);
+    addBool(layout, ParamIndex::tolex, "Tolex covering", true);
+    addChoice(layout, ParamIndex::panelBoundary, "Panel boundary", stringArray({"Simply supported", "Clamped"}), 0);
 
     return layout;
 }

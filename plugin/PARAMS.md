@@ -3,7 +3,7 @@
 Normative for `/plugin` (C++, APVTS + `ParamMapper`) and `/plugin/web` (UI). Both sides use exactly these IDs.
 UI units are the units in the table; `ParamMapper` converts to SI (`CabinetConfig`, `core/include/boxwright/config/cabinet_config.hpp`) and is the **only** place that does so. Defaults equal `bw::presets::defaultConfig()` converted to UI units (the plugin asserts this in a unit test).
 
-Parameter version: `stateVersion = 2` (version 2 adds the A/B snapshots of §5). IDs are stable forever; new parameters are appended, never renamed.
+Parameter version: `stateVersion = 3` (version 2 adds the A/B snapshots of §5; version 3 adds the slanted layout and the panel parameters of §1, and the program index of §2). IDs are stable forever; new parameters are appended, never renamed.
 
 ## 1. Automatable parameters (APVTS)
 
@@ -11,7 +11,7 @@ Float = `AudioParameterFloat` (range, step 0 unless given). Choice = `AudioParam
 
 | ID | Type | Range / choices | UI unit | Maps to |
 |---|---|---|---|---|
-| `layout` | Choice | 1x12, 2x12, 4x12, 4x12 oversized, Custom | – | `cabinet.layout` (on change: `defaultCabinetSize` + `applyLayout`, see §3) |
+| `layout` | Choice | 1x12, 2x12, 4x12, 4x12 oversized, Custom, 4x12 slanted (index 5, appended in version 3) | – | `cabinet.layout` (on change: `defaultCabinetSize` + `applyLayout`, see §3) |
 | `width` | Float | 25 – 120 | cm | `cabinet.width` |
 | `height` | Float | 25 – 100 | cm | `cabinet.height` |
 | `depth` | Float | 15 – 60 | cm | `cabinet.depth` |
@@ -45,14 +45,21 @@ Float = `AudioParameterFloat` (range, step 0 unless given). Choice = `AudioParam
 | `outputGain` | Float | −24 – +24 | dB | post-convolution gain in the processor (not physics; not part of the IR) |
 | `mix` | Float | 0 – 100 | % | dry/wet in the processor |
 | `bypass` | Bool | | – | host bypass parameter |
+| `slantAngle` | Float | 0 – 89.9, default 0 | deg | `cabinet.slantAngleDeg`, sent to the core for layout 4x12 slanted (index 5) only; every other layout gets 0 (see the note below the table) |
+| `enablePanels` | Bool | default off | – | `model.enablePanels` (panel vibration, MODEL §9). It overrides `enablePanels` in `modelOptionsJson` (§2) |
+| `panelMaterial` | Choice | Birch plywood, Poplar plywood, Medium-density fibreboard (MDF), Pine, solid softwood (the order of `bw::panelMaterials()`), default Birch plywood | – | `cabinet.materialId` |
+| `tolex` | Bool | default on | – | `cabinet.tolex` |
+| `panelBoundary` | Choice | Simply supported, Clamped, default Simply supported | – | `cabinet.panelBoundary` (MODEL §9.1), used with `enablePanels` |
 
 Choice parameters are stored as indices in the saved state (§2), so appending a choice does not change a saved sound. Host automation and the §5 snapshots store the normalised value instead, which for a choice is the index divided by (count − 1). Appending a choice therefore changes which choice a stored normalised value selects. The `mic` list has five choices; it had three before the large-diaphragm and 421-style mics were appended, so a normalised 1.0 that selected the small-diaphragm condenser (index 2 of 3) now selects the 421-style dynamic (index 4 of 5). Automation and snapshots recorded against three mics are affected. `plugin/web/README.md` lists the decision that is open.
+
+**Slanted layout and panels.** The slant angle is a parameter whatever the layout, so it is saved and automated like the others. The core accepts a nonzero angle only for the slanted layout, so `ParamMapper` sends the angle for that layout and 0 for the others. The page shows the angle control for every layout and says in its help text that only the slanted layout uses it. The slanted layout needs a closed back and no panels. The core refuses the other combinations with a message in `status` (§4): `layout 4x12-slant needs a closed back` and `layout 4x12-slant does not support panels`. The slanted layout and the other layouts share the same mapping, so the slant preset (`generic-4x12-slant-closed`, program 8) reproduces its angle exactly on load. Panel vibration makes each regeneration about 3 s slower, and the page warns about this next to the switch.
 
 Not automatable (state tree only): temperature (°C, default 20), static pressure, model options (`ModelOptions`), custom driver positions (layout Custom), custom speaker preset data, A/B snapshots (§5).
 
 ## 2. State
 
-`getStateInformation` writes one XML: the APVTS tree plus child `Extra` with attributes `stateVersion`, `customSpeakerJson` (the full `SpeakerPreset` as JSON via the core `config/json` writer), `customDriversJson`, `environmentJson`, `modelOptionsJson`, and `activeSnapshot` (`A` or `B`; the attribute is absent when no slot is active). `Extra` also has one child `Snapshot` per filled slot (§5): attributes `slot` (`A` or `B`), `customSpeakerJson`, `customDriversJson`, `environmentJson`, `modelOptionsJson` (the same strings as the main `Extra`), and one child `Param` per snapshot parameter with attributes `id` and `value` (the normalised value as a JSON number, §5). Version 2 added the `Snapshot` children and `activeSnapshot`. Version 1 has neither and loads with both slots empty, with no warning. Loading an older `stateVersion` runs the migration chain; unknown future versions load what they can and log a warning.
+`getStateInformation` writes one XML: the APVTS tree plus child `Extra` with attributes `stateVersion`, `customSpeakerJson` (the full `SpeakerPreset` as JSON via the core `config/json` writer), `customDriversJson`, `environmentJson`, `modelOptionsJson`, and `activeSnapshot` (`A` or `B`; the attribute is absent when no slot is active), and `program` (the 0-based index of the preset last loaded, §4; the attribute is absent when none is loaded). `Extra` also has one child `Snapshot` per filled slot (§5): attributes `slot` (`A` or `B`), `customSpeakerJson`, `customDriversJson`, `environmentJson`, `modelOptionsJson` (the same strings as the main `Extra`), and one child `Param` per snapshot parameter with attributes `id` and `value` (the normalised value as a JSON number, §5). Version 2 added the `Snapshot` children and `activeSnapshot`. Version 1 has neither and loads with both slots empty, with no warning. Version 3 added the `program` attribute and the five parameters of §1 that follow `bypass`. A state with no entry for one of those parameters loads it at its default, not at the value it had before the load. A state of version 2 or older has no `program`, so no preset is shown as loaded. A `program` that is not the index of a preset in the list is dropped with a warning. Older builds ignore the entries they do not know, and log a warning for an unknown snapshot parameter. Loading an older `stateVersion` runs the migration chain; unknown future versions load what they can and log a warning.
 
 ## 3. Layout switching
 
@@ -68,10 +75,10 @@ Events C++ → JS (`emitEventIfBrowserIsVisible`, JSON payloads, at most 30 per 
 |---|---|
 | `diagnostics` | Phases `ph` in **degrees**; `{ generation, generateMs, fc, Qtc, frontCavityHz, openingResonanceHz, netVolumeL, complianceM3PerPa, bulkDelayMs, nfft, tailResidualDb, truncatedEnergyDb, appliedGainDb, cavityModes:[{nx,ny,nz,f}], coneModesHz:[...], response:[{f,db,ph}], impedance:[{f,ohm,ph}], warnings:[...] }` |
 | `ir` | `{ generation, sampleRate, samples:[...] }` (decimated to ≤ 2048 points for display) |
-| `geometry` | `{ width, height, depth, wall, baffle, back, backType, openingWidth, openingHeight, openingCenterY, cutoutRadius, mounting, drivers:[{x,y,coneRadius,depth,apexZ}], mic:{x,y,z,axis:[x,y,z]} }` lengths in metres, cabinet frame (MODEL §0); `backType` ∈ `"closed"|"open"|"halfOpen"`, `mounting` ∈ `"front"|"rear"` (names, not indices); `apexZ` = dust-cap apex z (negative: behind the baffle front plane) — for the 3D view |
+| `geometry` | `{ width, height, depth, wall, baffle, back, backType, openingWidth, openingHeight, openingCenterY, cutoutRadius, mounting, slantAngle, hingeY, drivers:[{x,y,coneRadius,depth,apexZ,frontZ,tilt}], mic:{x,y,z,axis:[x,y,z]} }` lengths in metres, cabinet frame (MODEL §0); `backType` ∈ `"closed"|"open"|"halfOpen"`, `mounting` ∈ `"front"|"rear"` (names, not indices); `apexZ` = dust-cap apex z (negative: behind the baffle front plane) — for the 3D view. `slantAngle` (degrees) is 0 unless the layout is 4x12 slanted, and `hingeY` (m) is H/2, the height about which the upper front plane tilts. `frontZ` (m) is the z of the driver's front-plane centre, and `tilt` (degrees, toward +y) is the tilt of its axis from the cabinet's z axis; both are 0 on a flat baffle. The page places the driver group at (x, y, frontZ) and tilts it by `tilt`. The mic is in the same frame as the drivers. |
 | `status` | `{ state: "idle"|"generating"|"invalid", errors:[...], speakerName, speakerProvenance, micName, generic:true|false }` |
 | `snapshots` | `{ active: "A"|"B"|null, filled: { A: bool, B: bool }, differs: bool }`; sent when it changes, and in reply to `requestState` (§5) |
-| `presets` | `{ presets: [{ id, name, provenance, note, generic, layout, backType, widthCm, heightCm, depthCm, speakerName }], loaded }`: the cabinet presets in `presets::builtinCabinets()` order. `layout` is `1x12`, `2x12`, `4x12` or `4x12-oversized`, `backType` is `closed`, `open` or `halfOpen`, and the sizes are cm to 0.1. `loaded` is the index of the preset last loaded, or -1 when none is (at start-up, and after a state load). Sent in reply to `requestState`, after `loadPreset`, and after a state load. |
+| `presets` | `{ presets: [{ id, name, provenance, note, generic, layout, backType, widthCm, heightCm, depthCm, speakerName }], loaded }`: the programs in order, program 0 the default configuration and then the cabinet presets in `presets::builtinCabinets()` order. `layout` is `1x12`, `2x12`, `4x12`, `4x12-oversized` or `4x12-slant`, `backType` is `closed`, `open` or `halfOpen`, and the sizes are cm to 0.1. `loaded` is the index of the preset last loaded, or -1 when none is (at start-up, and after a state load that holds no program, §2). Sent in reply to `requestState`, after `loadPreset`, and after a state load. |
 
 Native functions JS → C++ (`withNativeFunction`):
 
@@ -84,9 +91,9 @@ Native functions JS → C++ (`withNativeFunction`):
 | `storeSnapshot` | `{ slot: "A"\|"B" }` | copies the current settings into the slot and makes it active (§5); `{ ok, slot, error }` |
 | `recallSnapshot` | `{ slot: "A"\|"B" }` | applies the slot: its parameters as one gesture each, then its Extra settings (§5); `{ ok, slot, error }`, refused for an empty slot |
 | `toggleSnapshot` | `{}` | recalls the other slot (§5); `{ ok, slot, error }`, where `slot` is the slot recalled |
-| `loadPreset` | `{ index }`: the 0-based index in the `presets` list | `{ ok, index, error }`. Loads the cabinet group of that preset as one gesture, as a snapshot recall does. The mic and the output are not changed. The environment and model options return to their defaults, and the custom speaker is kept. An index the list does not hold is refused with `Unknown cabinet preset.` |
+| `loadPreset` | `{ index }`: the 0-based index in the `presets` list | `{ ok, index, error }`. Loads the cabinet group of that preset as one gesture, as a snapshot recall does. The group is the 25 parameters from `layout` to `ampOutputResistance`, then `slantAngle` to `panelBoundary`. The mic and the output are not changed. The environment and model options return to their defaults, and the custom speaker is kept. An index the list does not hold is refused with `Unknown cabinet preset.` |
 
-**Programs.** Program 0 is the default configuration (`presets::defaultConfig()`, "Default (1x12 closed, generic / approximated)"); programs 1 and up are the built-in cabinet presets in `builtinCabinets()` order. `getNumPrograms` is their number, `getProgramName` gives a name, and `setCurrentProgram` loads the program through `loadPreset`. A host also sets the program when it restores a state, so `setCurrentProgram` does nothing for the index already reported; loading it again would undo the restored sound. `getCurrentProgram` is the loaded index, or 0 when none is loaded, which is why program 0 is the default sound and not a cabinet preset: every cabinet preset can be selected from a fresh instance. `changeProgramName` is not supported. Known gap: the program index is not saved in the state, so a restored state reports program 0 while the `presets` event reports `loaded` as -1.
+**Programs.** Program 0 is the default configuration (`presets::defaultConfig()`, "Default (1x12 closed, generic / approximated)"); programs 1 to 8 are the eight built-in cabinet presets in `builtinCabinets()` order, and program 8 is the 4x12 slanted cabinet. `getNumPrograms` is their number, `getProgramName` gives a name, and `setCurrentProgram` loads the program through `loadPreset`. A host also sets the program when it restores a state, so `setCurrentProgram` does nothing for the index already reported; loading it again would undo the restored sound. `getCurrentProgram` is the loaded index, or 0 when none is loaded, which is why program 0 is the default sound and not a cabinet preset: every cabinet preset can be selected from a fresh instance. `changeProgramName` is not supported. The program index is saved in the state as the `program` attribute (§2), so a restored state reports the program it was loaded from. A state with none reports program 0, and the `presets` event reports `loaded` as -1.
 
 The UI must also run in a plain browser (`plugin/web/index.html` served by any static server, e.g. `python3 -m http.server` — ES modules do not load from `file://`) with a mock backend (`mock.js`) that provides the same relays/events with canned data, so it can be developed and screenshotted without a host.
 
@@ -98,7 +105,7 @@ Note on the default mic (rear-loaded, 2 cm in front of the dust cap): the capsul
 
 Two slots, A and B, each hold one snapshot of the sound. The host keeps both, saves them in the state (§2), and tells the page what they hold through the `snapshots` event (§4). The page keeps no copy of its own.
 
-**What a snapshot holds.** The 31 parameters of §1 that shape the IR, stored as normalised values (0–1, the host's scale: the APVTS normalised value, `getValue()`; a choice as index ÷ (count − 1); a toggle as 0 or 1). It also holds the four Extra settings of §2 (`customSpeakerJson`, `customDriversJson`, `environmentJson`, `modelOptionsJson`) as the same strings. The three parameters left out are output and monitoring controls, not part of the IR:
+**What a snapshot holds.** The 36 parameters of §1 that shape the IR, stored as normalised values (0–1, the host's scale: the APVTS normalised value, `getValue()`; a choice as index ÷ (count − 1); a toggle as 0 or 1). It also holds the four Extra settings of §2 (`customSpeakerJson`, `customDriversJson`, `environmentJson`, `modelOptionsJson`) as the same strings. The three parameters left out are output and monitoring controls, not part of the IR:
 
 | Parameter | Why it is not in a snapshot |
 |---|---|
@@ -109,7 +116,7 @@ Two slots, A and B, each hold one snapshot of the sound. The host keeps both, sa
 **Operations.** All of them run on the message thread. The audio thread never reads the slots, and nothing on the audio path allocates, frees or locks because of them.
 
 - *Store* (`storeSnapshot`) copies the current settings into the slot and makes the slot active. It builds nothing and changes no parameter.
-- *Recall* (`recallSnapshot`) sets each of the 31 parameters to its stored value, one gesture per parameter as `setMicPosition` does, then sets the four Extra settings to the stored ones, through the same fields a state load sets, so the engine configuration follows them. The slot becomes active. The whole change makes one IR request, so the worker coalesces it into one build; a recall that changes nothing makes no request. An empty slot is refused.
+- *Recall* (`recallSnapshot`) sets each of the 36 parameters to its stored value, one gesture per parameter as `setMicPosition` does, then sets the four Extra settings to the stored ones, through the same fields a state load sets, so the engine configuration follows them. The slot becomes active. The whole change makes one IR request, so the worker coalesces it into one build; a recall that changes nothing makes no request. An empty slot is refused.
 - *Toggle* (`toggleSnapshot`) recalls the other slot: with A active, B; with B active, A; with none active, A if A holds a snapshot or if neither does, and B otherwise. An empty target is refused.
 
 Only *store* writes a slot, so *recall* and *toggle* never store anything. They do not store the edits they replace either: changes made since the active slot was stored are discarded. `differs` tells the page when that is the case.
@@ -127,12 +134,13 @@ Replies are `{ ok, slot, error }`. `slot` names the slot the operation was for (
 - a parameter given twice in one snapshot: the first is kept;
 - a value that is not a number (not JSON, or not a JSON number): the default is used;
 - a value outside 0–1: clamped;
-- a parameter missing from a snapshot: the default is used;
+- a parameter missing from a snapshot: the default is used. A version 2 bank is not reported for the five version 3 parameters (§1), which keep their defaults, and a version 3 bank missing one of them is reported once, with the count;
+- a version 2 bank's `layout` value, stored as index ÷ 4, is converted to index ÷ 5 so that the same layout is recalled (see *Choices after an append*);
 - an Extra string that the Extra parser reports errors for: kept as it is, and logged;
 - an `activeSnapshot` that does not name a filled slot: no slot is active.
 
 A state with `stateVersion` 0 or 1 has no snapshots. Both slots load empty, with no warning.
 
-**Page.** The panel shows each slot as `empty`, `stored`, `active`, or `changed` (the active slot whose settings have moved). It sends the three natives and redraws from the `snapshots` event, not from the replies. The mock (`plugin/web/mock.js`) follows these rules with normalised values, but it has no Extra settings, so its snapshots hold the 31 parameters only.
+**Page.** The panel shows each slot as `empty`, `stored`, `active`, or `changed` (the active slot whose settings have moved). It sends the three natives and redraws from the `snapshots` event, not from the replies. The mock (`plugin/web/mock.js`) follows these rules with normalised values, but it has no Extra settings, so its snapshots hold the 36 parameters only.
 
-**Choices after an append.** A choice is stored as its normalised value, index ÷ (count − 1). Appending a choice makes a stored value select a different one: a snapshot that held a normalised 1.0 for `mic` (the small-diaphragm condenser, index 2 of 3, before the mic list grew to five) now recalls the 421-style dynamic (index 4 of 5). The Extra settings and the state's own indices (§2) are not affected. Whether snapshots should store indices instead, with a `stateVersion` bump, is an open decision; see `plugin/web/README.md`.
+**Choices after an append.** A choice is stored as its normalised value, index ÷ (count − 1). Appending a choice makes a stored value select a different one: a snapshot that held a normalised 1.0 for `mic` (the small-diaphragm condenser, index 2 of 3, before the mic list grew to five) now recalls the 421-style dynamic (index 4 of 5). Version 3 appended the slanted layout to `layout`, so its scale changed from index ÷ 4 to index ÷ 5. Loading a version 2 bank converts its `layout` values (see *Loading*), so a stored layout is recalled unchanged. The Extra settings and the state's own indices (§2) are not affected. Whether snapshots should store indices instead, with a `stateVersion` bump, is an open decision; see `plugin/web/README.md`.

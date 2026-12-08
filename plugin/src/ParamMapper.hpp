@@ -46,6 +46,11 @@ struct ParamValues {
     bool trimDelay = true;
     float outputGainDb = 0.0f, mixPct = 100.0f;
     bool bypass = false;
+    float slantAngleDeg = 0.0f;  // degrees; used by the slanted layout only (PARAMS.md §1)
+    bool enablePanels = false;   // MODEL §9 panels; overrides the modelOptionsJson value
+    int panelMaterial = 0;       // index into bw::panelMaterials()
+    bool tolex = true;
+    int panelBoundary = 0;       // 0 simply supported, 1 clamped
 };
 
 // The APVTS raw-value atomics, indexed by ParamIndex. The processor caches them at construction.
@@ -58,7 +63,7 @@ ParamValues readParamValues(const RawParams& raw) noexcept;
 // internal back height, the unit of the opening-height parameter (PARAMS.md §1). Loading a built-in preset uses it.
 ParamValues paramValuesFromConfig(const bw::CabinetConfig& config);
 
-// The cabinet group (PARAMS.md §1: the first 20 parameters in ParamIndex order, layout through ampOutputResistance) with plain
+// The cabinet group (PARAMS.md §1: layout through ampOutputResistance, then the slant and panel parameters, 25 in all) with plain
 // values, one entry per parameter. A built-in preset sets exactly these; the mic and output parameters are not in the list.
 std::vector<std::pair<ParamIndex, float>> cabinetPresetChanges(const ParamValues& values);
 
@@ -88,8 +93,9 @@ RenderRequest makeRenderRequest(const ParamValues& values, const ParsedExtra& ex
 bw::Layout layoutFromIndex(int index) noexcept;
 float gainDbToLinear(float db) noexcept;
 
-// Choice labels in index order. Speakers: the built-in presets, then "Custom".
+// Choice labels in index order. Speakers: the built-in presets, then "Custom". Panel materials: the core's panelMaterials() order.
 std::vector<std::string> speakerChoiceLabels();
 std::vector<std::string> micChoiceLabels();
+std::vector<std::string> panelMaterialChoiceLabels();
 
 }  // namespace bw::plugin

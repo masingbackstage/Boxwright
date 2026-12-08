@@ -63,7 +63,9 @@ RenderRequest validRequest(int irLengthChoice) {
 // A sound that is non-default in every parameter and also valid to build. The 4x12 layout (index 2) needs its four
 // 12-inch cutouts to fit on the baffle with wallThickness to spare (bw::validate, core/src/config/layouts.cpp), which
 // the earlier 40 x 36 x 22 cm cabinet did not allow. The sizes are the 4x12 typical size, 76 x 76 x 36 cm
-// (defaultCabinetSize), and each lies inside its range in PARAMS.md §1.
+// (defaultCabinetSize), and each lies inside its range in PARAMS.md §1. The slant angle is set although the layout is not
+// the slanted one: the core takes the angle only for layout 5 (PARAMS.md §1), so it has no effect here. The panel settings
+// are valid with the open back (validate allows panels on every layout but the slanted one).
 const std::array<ParamSetting, kParamCount>& nonDefaultSettings() {
     static const std::array<ParamSetting, kParamCount> settings{{
         {"layout", 2.0f},
@@ -100,6 +102,11 @@ const std::array<ParamSetting, kParamCount>& nonDefaultSettings() {
         {"outputGain", -6.0f},
         {"mix", 40.0f},
         {"bypass", 1.0f},
+        {"slantAngle", 15.0f},
+        {"enablePanels", 1.0f},
+        {"panelMaterial", 1.0f},
+        {"tolex", 0.0f},
+        {"panelBoundary", 1.0f},
     }};
     return settings;
 }

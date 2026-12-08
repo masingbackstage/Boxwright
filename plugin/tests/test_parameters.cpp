@@ -13,6 +13,7 @@
 #include "ParamMapper.hpp"
 #include "ParameterIds.hpp"
 #include "boxwright/config/presets.hpp"
+#include "boxwright/physics/materials.hpp"
 #include "test_support.hpp"
 
 using namespace bw::plugin;
@@ -40,10 +41,10 @@ std::string declaredType(const std::string& id) {
 
 }  // namespace
 
-TEST_CASE("plugin: parameter IDs are unique and there are 34 of them", "[plugin][parameters]") {
+TEST_CASE("plugin: parameter IDs are unique and there are 39 of them", "[plugin][parameters]") {
     const std::set<std::string> ids(std::begin(kParamIds), std::end(kParamIds));
     REQUIRE(ids.size() == kParamCount);
-    REQUIRE(kParamCount == 34);
+    REQUIRE(kParamCount == 39);
 }
 
 TEST_CASE("plugin: the test settings list every parameter once, in index order", "[plugin][parameters]") {
@@ -248,6 +249,11 @@ TEST_CASE("plugin: every parameter value reaches ParamValues unchanged", "[plugi
     REQUIRE(v.outputGainDb == Catch::Approx(-6.0f).margin(kMargin));
     REQUIRE(v.mixPct == Catch::Approx(40.0f).margin(kMargin));
     REQUIRE(v.bypass);
+    REQUIRE(v.slantAngleDeg == Catch::Approx(15.0f).margin(kMargin));
+    REQUIRE(v.enablePanels);
+    REQUIRE(v.panelMaterial == 1);
+    REQUIRE_FALSE(v.tolex);
+    REQUIRE(v.panelBoundary == 1);
 }
 
 TEST_CASE("plugin: gain steps convert decibels to amplitude", "[plugin][parameters]") {
@@ -270,4 +276,54 @@ TEST_CASE("plugin: the layout choices map to the core layouts in PARAMS.md order
     REQUIRE(layoutFromIndex(2) == bw::Layout::L4x12);
     REQUIRE(layoutFromIndex(3) == bw::Layout::L4x12Oversized);
     REQUIRE(layoutFromIndex(4) == bw::Layout::Custom);
+    REQUIRE(layoutFromIndex(5) == bw::Layout::L4x12Slant);  // appended last (PARAMS.md §1)
+}
+
+TEST_CASE("plugin: the slant angle reaches the core only for the slanted layout", "[plugin][parameters][slant]") {
+    // PARAMS.md §1: the angle is a parameter whatever the layout, but the core takes it only for 4x12-slant. Any other layout gets
+    // 0, so a stale angle cannot make a straight cabinet fail validation (layouts.cpp refuses a nonzero angle there).
+    ParamValues p;
+    p.slantAngleDeg = 15.0f;
+    p.layout = 5;
+    REQUIRE(mapToConfig(p, ParsedExtra{}).config.cabinet.slantAngleDeg == Catch::Approx(15.0));
+    p.layout = 2;
+    REQUIRE(mapToConfig(p, ParsedExtra{}).config.cabinet.slantAngleDeg == 0.0);
+
+    // The read-back gives the angle of a slanted configuration back, so the slant preset's angle shows in the parameter.
+    bw::CabinetConfig slanted = bw::presets::defaultConfig();
+    slanted.cabinet.layout = bw::Layout::L4x12Slant;
+    slanted.cabinet.slantAngleDeg = 15.0;
+    const ParamValues back = paramValuesFromConfig(slanted);
+    REQUIRE(back.layout == 5);
+    REQUIRE(back.slantAngleDeg == Catch::Approx(15.0f));
+}
+
+TEST_CASE("plugin: the panel parameters map to the model and the cabinet, and read back", "[plugin][parameters][panels]") {
+    ParamValues p;
+    p.enablePanels = true;
+    p.panelMaterial = 2;   // an index into the core's panel materials (panelMaterialChoiceLabels)
+    p.tolex = false;
+    p.panelBoundary = 1;   // clamped
+    const MappedConfig m = mapToConfig(p, ParsedExtra{});
+    REQUIRE(m.config.model.enablePanels);
+    REQUIRE(m.config.cabinet.materialId == bw::panelMaterials()[2].id);
+    REQUIRE_FALSE(m.config.cabinet.tolex);
+    REQUIRE(m.config.cabinet.panelBoundary == bw::PanelBoundary::Clamped);
+
+    const ParamValues back = paramValuesFromConfig(m.config);
+    REQUIRE(back.enablePanels);
+    REQUIRE(back.panelMaterial == 2);
+    REQUIRE_FALSE(back.tolex);
+    REQUIRE(back.panelBoundary == 1);
+}
+
+TEST_CASE("plugin: the panel material choices are the core's panel materials, in order", "[plugin][parameters][panels]") {
+    const std::vector<std::string> labels = panelMaterialChoiceLabels();
+    REQUIRE(labels.size() == bw::panelMaterials().size());
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        INFO(bw::panelMaterials()[i].id);
+        REQUIRE(labels[i] == bw::panelMaterials()[i].name);
+    }
+    // The default choice is the core's default material.
+    REQUIRE(mapToConfig(ParamValues{}, ParsedExtra{}).config.cabinet.materialId == bw::Cabinet{}.materialId);
 }

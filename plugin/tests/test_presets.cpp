@@ -1,7 +1,8 @@
 // test_presets.cpp: the factory presets (PARAMS.md §4). The built-in cabinet presets are the program list. A load sets the cabinet
 // group, one gesture per parameter as a snapshot recall does, and asks the worker for one IR. The program index follows a load, a
 // refused index changes nothing, the presets event lists the programs, and snapshots and state keep working around a load. The
-// mapping from a preset to parameter values is pure (ParamMapper.hpp), so it is tested without a processor.
+// program index is saved with the state (PARAMS.md §2). The mapping from a preset to parameter values is pure (ParamMapper.hpp),
+// so it is tested without a processor.
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -100,6 +101,14 @@ const PendingEvent* findEvent(const std::vector<PendingEvent>& events, const cha
     return nullptr;
 }
 
+// Whether one of the messages contains `text`.
+bool mentions(const std::vector<std::string>& messages, const char* text) {
+    for (const std::string& message : messages) {
+        if (message.find(text) != std::string::npos) return true;
+    }
+    return false;
+}
+
 // The cabinet group of `actual` against `expected`, to float precision. Every field a preset sets is compared.
 void requireCabinetMatches(const bw::CabinetConfig& actual, const bw::CabinetConfig& expected) {
     const bw::Cabinet& a = actual.cabinet;
@@ -107,6 +116,11 @@ void requireCabinetMatches(const bw::CabinetConfig& actual, const bw::CabinetCon
     CHECK(a.layout == e.layout);
     CHECK(a.backType == e.backType);
     CHECK(a.grilleCloth == e.grilleCloth);
+    CHECK_THAT(a.slantAngleDeg, WithinAbs(e.slantAngleDeg, kTolerance));
+    CHECK(a.materialId == e.materialId);
+    CHECK(a.tolex == e.tolex);
+    CHECK(a.panelBoundary == e.panelBoundary);
+    CHECK(actual.model.enablePanels == expected.model.enablePanels);
     CHECK_THAT(a.width, WithinAbs(e.width, kTolerance));
     CHECK_THAT(a.height, WithinAbs(e.height, kTolerance));
     CHECK_THAT(a.depth, WithinAbs(e.depth, kTolerance));
@@ -157,12 +171,12 @@ struct GestureCounter final : juce::AudioProcessorParameter::Listener {
 TEST_CASE("plugin: the program list is the built-in cabinet presets, named as they are", "[plugin][preset]") {
     Harness h;
     const std::vector<bw::presets::CabinetPreset> presets = cabinets();
-    REQUIRE(h.processor.getNumPrograms() == 8);
+    REQUIRE(h.processor.getNumPrograms() == 9);  // the default configuration and the eight built-in cabinets
     for (std::size_t i = 0; i < presets.size(); ++i) {
         INFO(presets[i].id);
         CHECK(h.processor.getProgramName(static_cast<int>(i)) == juce::String(presets[i].name));
     }
-    CHECK(h.processor.getProgramName(8).isEmpty());
+    CHECK(h.processor.getProgramName(9).isEmpty());
     CHECK(h.processor.getProgramName(-1).isEmpty());
 }
 
@@ -183,15 +197,19 @@ TEST_CASE("plugin: every cabinet preset maps to a valid configuration", "[plugin
     }
 }
 
-TEST_CASE("plugin: the cabinet group is the first twenty parameters, each once", "[plugin][preset]") {
+TEST_CASE("plugin: the cabinet group is the first twenty parameters and the five after bypass, each once", "[plugin][preset]") {
     const std::vector<std::pair<ParamIndex, float>> changes = cabinetPresetChanges(paramValuesFromConfig(cabinets()[0].config));
-    REQUIRE(changes.size() == 20);
+    REQUIRE(changes.size() == 25);
+    const std::size_t firstAppended = indexOf(ParamIndex::slantAngle);
+    const std::size_t lastAppended = indexOf(ParamIndex::panelBoundary);
     std::set<std::size_t> seen;
     for (const auto& change : changes) {
-        seen.insert(indexOf(change.first));
-        CHECK(indexOf(change.first) < 20);  // layout through ampOutputResistance (PARAMS.md §1)
+        const std::size_t index = indexOf(change.first);
+        seen.insert(index);
+        // Layout through ampOutputResistance, then the slanted angle through the panel boundary (PARAMS.md §1). Not the mic or the output.
+        CHECK((index < 20 || (index >= firstAppended && index <= lastAppended)));
     }
-    CHECK(seen.size() == 20);
+    CHECK(seen.size() == 25);
 }
 
 TEST_CASE("plugin: loading a preset sets its cabinet parameters to float precision", "[plugin][preset]") {
@@ -229,7 +247,10 @@ TEST_CASE("plugin: a preset load is one gesture per cabinet parameter, as a snap
     REQUIRE(h.processor.loadPreset(5).ok);
     for (std::size_t i = 0; i < kParamCount; ++i) {
         INFO(kParamIds[i]);
-        const int expected = i < 20 ? 1 : 0;  // the cabinet group is the first twenty; the mic and the output get none
+        // The cabinet group gets one gesture each (the first twenty and the five after bypass). The mic, the output and the
+        // bypass get none.
+        const bool cabinet = i < 20 || (i >= indexOf(ParamIndex::slantAngle) && i <= indexOf(ParamIndex::panelBoundary));
+        const int expected = cabinet ? 1 : 0;
         CHECK(counters[i].starts == expected);
         CHECK(counters[i].ends == expected);
     }
@@ -303,11 +324,11 @@ TEST_CASE("plugin: a refused program index changes nothing", "[plugin][preset]")
     const std::size_t builds = h.log->count();
 
     CHECK_FALSE(h.processor.loadPreset(-1).ok);
-    const PresetReply high = h.processor.loadPreset(8);
+    const PresetReply high = h.processor.loadPreset(9);
     CHECK_FALSE(high.ok);
-    CHECK(high.index == 8);
+    CHECK(high.index == 9);
     CHECK_FALSE(high.error.empty());
-    h.processor.setCurrentProgram(8);
+    h.processor.setCurrentProgram(9);
     h.processor.setCurrentProgram(-1);
 
     CHECK(rawValue(h.processor, "depth") == depth);
@@ -356,7 +377,7 @@ TEST_CASE("plugin: a preset load resets the environment and keeps the custom spe
     CHECK(h.processor.currentRequest().config.speaker.id == "custom-test-speaker");
 }
 
-TEST_CASE("plugin: the presets event lists the eight programs and the loaded index", "[plugin][preset]") {
+TEST_CASE("plugin: the presets event lists the nine programs and the loaded index", "[plugin][preset]") {
     Harness h;
     REQUIRE(h.processor.loadPreset(2).ok);
     const std::vector<PendingEvent> events = h.processor.takePendingEvents();
@@ -367,7 +388,7 @@ TEST_CASE("plugin: the presets event lists the eight programs and the loaded ind
     const juce::var list = presets->payload.getProperty(juce::Identifier("presets"), juce::var());
     const juce::Array<juce::var>* items = list.getArray();
     REQUIRE(items != nullptr);
-    REQUIRE(items->size() == 8);
+    REQUIRE(items->size() == 9);
     const std::vector<bw::presets::CabinetPreset> expected = cabinets();
     for (std::size_t i = 0; i < expected.size(); ++i) {
         INFO(expected[i].id);
@@ -382,7 +403,7 @@ TEST_CASE("plugin: the presets event lists the eight programs and the loaded ind
     CHECK(findEvent(h.processor.takePendingEvents(), "presets") != nullptr);
 }
 
-TEST_CASE("plugin: a state restore keeps the restored sound and reports program 0", "[plugin][preset]") {
+TEST_CASE("plugin: a state restore keeps the restored sound and the program it was loaded from", "[plugin][preset]") {
     Harness h;
     REQUIRE(h.processor.loadPreset(5).ok);
     juce::MemoryBlock state;
@@ -391,7 +412,69 @@ TEST_CASE("plugin: a state restore keeps the restored sound and reports program 
     setParameter(h.processor, "depth", 33.0f);  // an edit after the save, which the restore has to undo
     h.processor.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
 
-    // The program index is not saved (PARAMS.md §4), so a restored sound reports program 0 until a program is chosen.
-    CHECK(h.processor.getCurrentProgram() == 0);
+    // The program index is saved with the state (PARAMS.md §2, §4), so the restored sound reports the program it came from.
+    CHECK(h.processor.getCurrentProgram() == 5);
     requireCabinetMatches(h.processor.currentRequest().config, cabinets()[5].config);
+}
+
+TEST_CASE("plugin: the program index is saved with the state and restored by a new processor", "[plugin][preset][state]") {
+    Harness source;
+    REQUIRE(source.processor.loadPreset(3).ok);
+    juce::MemoryBlock state;
+    source.processor.getStateInformation(state);
+
+    Harness restored;  // a new processor, as a host opens a saved project
+    restored.processor.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(restored.processor.getCurrentProgram() == 3);
+    requireCabinetMatches(restored.processor.currentRequest().config, cabinets()[3].config);
+}
+
+TEST_CASE("plugin: the slanted preset loads with its angle and the slanted layout", "[plugin][preset][slant]") {
+    Harness h;
+    buildCurrent(h.processor);
+    constexpr int kSlanted = 8;  // program 0 is the default configuration, and the slanted cabinet is the last built-in one
+    REQUIRE(static_cast<std::size_t>(kSlanted) + 1 == cabinets().size());
+    REQUIRE(h.processor.loadPreset(kSlanted).ok);
+    CHECK(rawValue(h.processor, "layout") == 5.0f);
+    CHECK(rawValue(h.processor, "slantAngle") == Catch::Approx(15.0f));
+    const bw::CabinetConfig config = h.processor.currentRequest().config;
+    CHECK(config.cabinet.layout == bw::Layout::L4x12Slant);
+    CHECK_THAT(config.cabinet.slantAngleDeg, WithinAbs(15.0, kTolerance));
+    requireCabinetMatches(config, cabinets()[kSlanted].config);
+    buildCurrent(h.processor);
+    CHECK(h.processor.currentRequest().valid());
+    CHECK(h.processor.status().errors.empty());
+}
+
+TEST_CASE("plugin: the slanted layout with an open back is refused with a message, and the last valid IR keeps playing",
+          "[plugin][preset][slant]") {
+    Harness h;
+    REQUIRE(h.processor.loadPreset(8).ok);
+    buildCurrent(h.processor);
+    const std::uint64_t playing = h.processor.installedHash();
+
+    setParameter(h.processor, "backType", 1.0f);  // Open: the slanted cabinet is closed only (MODEL §5.6.7(i))
+    const RenderRequest request = h.processor.currentRequest();
+    REQUIRE_FALSE(request.valid());
+    CHECK(mentions(request.errors, "needs a closed back"));
+
+    // The refused configuration is not handed to the worker. The status says why, and nothing crashes.
+    h.processor.refreshNow();
+    settle(h.processor, std::chrono::milliseconds(50));
+    CHECK(mentions(h.processor.status().errors, "needs a closed back"));
+    CHECK(h.processor.installedHash() == playing);
+    CHECK(h.processor.lastValidRequest().has_value());
+}
+
+TEST_CASE("plugin: the slanted layout with panels is refused with a message", "[plugin][preset][slant][panels]") {
+    Harness h;
+    REQUIRE(h.processor.loadPreset(8).ok);
+    buildCurrent(h.processor);
+
+    setParameter(h.processor, "enablePanels", 1.0f);  // MODEL §5.6.7(ii): the slanted cabinet takes no panels
+    const RenderRequest request = h.processor.currentRequest();
+    REQUIRE_FALSE(request.valid());
+    CHECK(mentions(request.errors, "does not support panels"));
+    h.processor.refreshNow();
+    CHECK(mentions(h.processor.status().errors, "does not support panels"));
 }

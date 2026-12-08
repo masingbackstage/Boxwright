@@ -13,6 +13,16 @@
 namespace bw::plugin {
 namespace {
 
+// Whether a state holds an entry for the parameter `id`: a PARAM child whose id names it (PARAMS.md §2). JUCE keeps the current value
+// of a parameter that has no entry in replaceState, so the caller checks this for each parameter.
+bool hasParameterEntry(const juce::ValueTree& state, const char* id) {
+    for (int i = 0; i < state.getNumChildren(); ++i) {
+        const juce::ValueTree child = state.getChild(i);
+        if (child.hasType("PARAM") && child.getProperty("id").toString() == juce::String(id)) return true;
+    }
+    return false;
+}
+
 constexpr double kRampSeconds = 0.02;  // mix and gain ramps: 20 ms, so a knob never clicks (ARCHITECTURE.md §4.4)
 constexpr std::size_t kMaxIrLength = 8192;
 constexpr std::size_t kFadeLength = 1024;
@@ -234,7 +244,7 @@ int BoxwrightProcessor::getNumPrograms() {
 
 int BoxwrightProcessor::getCurrentProgram() {
     std::lock_guard<std::mutex> lock(stateMutex_);
-    // Until a preset is loaded, and after a state load, the program reads 0 (PARAMS.md §4).
+    // Until a preset is loaded, and after a state with no program, the program reads 0 (PARAMS.md §4).
     return loadedPreset_.value_or(0);
 }
 
@@ -251,20 +261,22 @@ const juce::String BoxwrightProcessor::getProgramName(int index) {
 }
 
 void BoxwrightProcessor::getStateInformation(juce::MemoryBlock& destData) {
-    // PARAMS.md §2: the APVTS tree, plus one child "Extra" that carries the stateVersion, the JSON settings and the A/B snapshots
-    // (PARAMS.md §5).
+    // PARAMS.md §2: the APVTS tree, plus one child "Extra" that carries the stateVersion, the JSON settings, the A/B snapshots
+    // (PARAMS.md §5) and the program index (PARAMS.md §4).
     juce::ValueTree state = apvts_.copyState();
     for (int i = state.getNumChildren() - 1; i >= 0; --i) {
         if (state.getChild(i).hasType(kExtraNodeType)) state.removeChild(i, nullptr);
     }
     ExtraState extra;
     SnapshotBank bank;
+    std::optional<int> loaded;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         extra = extra_;
         bank = bank_;
+        loaded = loadedPreset_;
     }
-    state.appendChild(writeExtraTree(extra, bank), nullptr);
+    state.appendChild(writeExtraTree(extra, bank, loaded), nullptr);
     const std::unique_ptr<juce::XmlElement> xml(state.createXml());
     if (xml) copyXmlToBinary(*xml, destData);
 }
@@ -280,6 +292,12 @@ void BoxwrightProcessor::setStateInformation(const void* data, int sizeInBytes) 
     const juce::ValueTree extraNode = tree.getChildWithName(kExtraNodeType);
     const ExtraState extra = readExtraTree(extraNode, warnings);
     const SnapshotBank bank = readSnapshotBank(extraNode, snapshotDefaults_, warnings);
+    // The program is the index of a preset this build holds. One it does not hold is dropped, so no preset is shown as loaded.
+    std::optional<int> program = readProgram(extraNode, warnings);
+    if (program && (*program < 0 || *program >= static_cast<int>(presets_.size()))) {
+        warnings.push_back("program " + std::to_string(*program) + " names no preset, so no preset is loaded");
+        program.reset();
+    }
     for (const auto& warning : warnings) juce::Logger::writeToLog("Boxwright: " + juce::String(warning));
 
     // The Extra child stays out of the APVTS tree; getStateInformation writes it back from extra_.
@@ -287,15 +305,25 @@ void BoxwrightProcessor::setStateInformation(const void* data, int sizeInBytes) 
     for (int i = parameters.getNumChildren() - 1; i >= 0; --i) {
         if (parameters.getChild(i).hasType(kExtraNodeType)) parameters.removeChild(i, nullptr);
     }
+    // Which parameters the state has no entry for, found before the state is applied: JUCE adds an entry for each of them at its
+    // current value once the state is in, so the check would pass afterwards.
+    std::array<bool, kParamCount> missing{};
+    for (std::size_t i = 0; i < kParamCount; ++i) missing[i] = !hasParameterEntry(parameters, kParamIds[i]);
     apvts_.replaceState(parameters);
+    // A parameter the state has no entry for keeps its current value in replaceState, so an older state would keep the settings of the
+    // one before it. Such a parameter takes its default instead (PARAMS.md §2).
+    for (std::size_t i = 0; i < kParamCount; ++i) {
+        juce::RangedAudioParameter* p = parameters_[i];
+        if (p != nullptr && missing[i]) p->setValueNotifyingHost(p->getDefaultValue());
+    }
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         extra_ = extra;
         parsed_ = parseExtra(extra_);
         bank_ = bank;
         ++extraRevision_;
-        // The program index is not saved in state, so a restored state reports program 0 until a preset is loaded.
-        loadedPreset_.reset();
+        // The program index is restored from the state (PARAMS.md §4). A state with none loads with no preset loaded.
+        loadedPreset_ = program;
         due_.presets = true;
     }
     updateSnapshotStatus();

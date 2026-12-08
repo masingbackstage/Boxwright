@@ -1,5 +1,5 @@
-// ExtraState.cpp: the Extra node of the state XML (PARAMS.md §2) and the A/B snapshot bank inside it (PARAMS.md §5). JSON is
-// read with nlohmann::json and the core readers, so a state written by the plugin reads the same in the CLI.
+// ExtraState.cpp: the Extra node of the state XML (PARAMS.md §2), the A/B snapshot bank inside it (PARAMS.md §5) and the program
+// index. JSON is read with nlohmann::json and the core readers, so a state written by the plugin reads the same in the CLI.
 #include "ExtraState.hpp"
 
 #include <algorithm>
@@ -149,6 +149,7 @@ void parseModelOptions(const ExtraState& state, ParsedExtra& out) {
     readBool(j, "enableBreakup", m.enableBreakup, e);
     readBool(j, "enableCavityModes", m.enableCavityModes, e);
     readBool(j, "enableDiffraction", m.enableDiffraction, e);
+    // enablePanels is also a parameter (PARAMS.md §1), which the mapper sets after this read, so the parameter wins.
     readBool(j, "enablePanels", m.enablePanels, e);
 }
 
@@ -158,7 +159,7 @@ std::string valueText(float value) {
     return Json(static_cast<double>(value)).dump();
 }
 
-// The index of a snapshot parameter by its ID, or nothing for an ID that is not one of the 31.
+// The index of a snapshot parameter by its ID, or nothing for an ID that is not one of the 36.
 std::optional<std::size_t> snapshotIndexOf(const std::string& id) {
     for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
         if (id == kParamIds[indexOf(kSnapshotParams[k])]) return k;
@@ -196,8 +197,23 @@ float readValue(const std::string& text, const std::string& where, const std::st
     return static_cast<float>(*number);
 }
 
-// One Snapshot node (PARAMS.md §5). Each part loads as far as it is valid, and each part that is not adds a warning.
-Snapshot readSnapshot(const juce::ValueTree& node, const SnapshotValues& defaults, const std::string& where,
+// The layout has five choices in version 2 and six from version 3, which added the slanted layout (PARAMS.md §1). A normalised
+// choice is index / (choices - 1), so a version 2 value is index / 4, and the same index is index / 5 from version 3 (PARAMS.md
+// §5). The index is recovered by rounding, so every value version 2 wrote is recovered exactly.
+constexpr int kLayoutChoicesVersion2 = 5;
+constexpr int kLayoutChoicesVersion3 = 6;
+constexpr int kLayoutChoiceVersion = 3;  // the first version whose layout has the slanted choice
+
+// A layout value stored before kLayoutChoiceVersion, re-expressed on the current scale. A value between two choices rounds to the
+// nearer one.
+float layoutValueFromVersion2(float value) {
+    const long index = std::lround(static_cast<double>(value) * (kLayoutChoicesVersion2 - 1));
+    return static_cast<float>(index) / static_cast<float>(kLayoutChoicesVersion3 - 1);
+}
+
+// One Snapshot node (PARAMS.md §5). Each part loads as far as it is valid, and each part that is not adds a warning. `stateVersion`
+// is the version of the state holding the bank: a parameter that version predates is expected to be missing, so it is not reported.
+Snapshot readSnapshot(const juce::ValueTree& node, const SnapshotValues& defaults, int stateVersion, const std::string& where,
                       std::vector<std::string>& warnings) {
     Snapshot snapshot;
     snapshot.values = defaults;
@@ -229,9 +245,17 @@ Snapshot readSnapshot(const juce::ValueTree& node, const SnapshotValues& default
             continue;
         }
         seen[*k] = true;
-        snapshot.values[*k] = readValue(fromJuce(param.getProperty("value")), where, id, defaults[*k], warnings);
+        float value = readValue(fromJuce(param.getProperty("value")), where, id, defaults[*k], warnings);
+        // A layout value stored before the slanted choice is on five choices, so it is moved to the six-choice scale (PARAMS.md §5).
+        if (stateVersion < kLayoutChoiceVersion && kSnapshotParams[*k] == ParamIndex::layout) {
+            value = layoutValueFromVersion2(value);
+        }
+        snapshot.values[*k] = value;
     }
-    const auto missing = static_cast<std::size_t>(std::count(seen.begin(), seen.end(), false));
+    std::size_t missing = 0;
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+        if (!seen[k] && stateVersion >= addedInStateVersion(kSnapshotParams[k])) ++missing;
+    }
     if (missing > 0) {
         warnings.push_back(where + ": " + std::to_string(missing) + " parameter(s) missing, so their defaults are used");
     }
@@ -261,7 +285,7 @@ juce::ValueTree writeExtraTree(const ExtraState& state) {
     return writeExtraTree(state, SnapshotBank{});
 }
 
-juce::ValueTree writeExtraTree(const ExtraState& state, const SnapshotBank& bank) {
+juce::ValueTree writeExtraTree(const ExtraState& state, const SnapshotBank& bank, std::optional<int> loadedProgram) {
     juce::ValueTree extra(kExtraNodeType);
     extra.setProperty("stateVersion", kStateVersion, nullptr);
     extra.setProperty("customSpeakerJson", toJuce(state.customSpeakerJson), nullptr);
@@ -269,6 +293,7 @@ juce::ValueTree writeExtraTree(const ExtraState& state, const SnapshotBank& bank
     extra.setProperty("environmentJson", toJuce(state.environmentJson), nullptr);
     extra.setProperty("modelOptionsJson", toJuce(state.modelOptionsJson), nullptr);
     if (bank.active) extra.setProperty("activeSnapshot", juce::String(snapshotSlotName(*bank.active)), nullptr);
+    if (loadedProgram) extra.setProperty(kProgramAttribute, *loadedProgram, nullptr);
 
     for (std::size_t s = 0; s < kSnapshotSlotCount; ++s) {
         const std::optional<Snapshot>& stored = bank.slots[s];
@@ -305,6 +330,18 @@ ExtraState readExtraTree(const juce::ValueTree& extra, std::vector<std::string>&
     return state;
 }
 
+std::optional<int> readProgram(const juce::ValueTree& extra, std::vector<std::string>& warnings) {
+    if (!extra.isValid() || !extra.hasProperty(kProgramAttribute)) return std::nullopt;
+    // The XML round trip stores the attribute as text. Only the canonical form of an integer is accepted, so "03" is refused.
+    const juce::String text = extra.getProperty(kProgramAttribute).toString();
+    const int index = text.getIntValue();
+    if (juce::String(index) != text) {
+        warnings.push_back("program \"" + text.toStdString() + "\" is not a preset index, so no preset is restored");
+        return std::nullopt;
+    }
+    return index;
+}
+
 SnapshotBank readSnapshotBank(const juce::ValueTree& extra, const SnapshotValues& defaults, std::vector<std::string>& warnings) {
     SnapshotBank bank;
     if (!extra.isValid()) return bank;
@@ -327,7 +364,7 @@ SnapshotBank readSnapshotBank(const juce::ValueTree& extra, const SnapshotValues
             warnings.push_back(where + " appears twice, so the first is kept");
             continue;
         }
-        target = readSnapshot(node, defaults, where, warnings);
+        target = readSnapshot(node, defaults, version, where, warnings);
     }
 
     const std::string active = fromJuce(extra.getProperty("activeSnapshot"));
@@ -358,7 +395,9 @@ bool extraDiffers(const ExtraState& current, const ExtraState& stored) {
 
 void migrateExtraState(int fromVersion, ExtraState& /*state*/, std::vector<std::string>& warnings) {
     // Version 1 is the first layout, so versions 0 and 1 need no conversion of the strings. Version 2 added the snapshot bank,
-    // which readSnapshotBank leaves empty for them. Later versions add steps here.
+    // which readSnapshotBank leaves empty for them. Version 3 added the slanted layout, the panel parameters and the program
+    // attribute: the parameters load at their defaults from an older state (the processor's state load), and the program is absent,
+    // so no preset is restored. Later versions add steps here.
     if (fromVersion > kStateVersion) {
         warnings.push_back("state written by a newer Boxwright (stateVersion " + std::to_string(fromVersion) +
                            "): loading the fields this version knows");
