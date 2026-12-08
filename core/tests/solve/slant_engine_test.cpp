@@ -348,7 +348,7 @@ TEST_CASE("test 35: slanted box refusals throw std::invalid_argument", "[slant][
         IrEngine eng;
         REQUIRE_THROWS_AS(eng.generate(c, spec), std::invalid_argument);
     }
-    SECTION("theta = 60 degrees: inadmissible cross-section (L_z ≤ h_3)") {
+    SECTION("theta = 60 degrees: inadmissible cross-section (L_z <= h_3)") {
         CabinetConfig c = base;
         c.cabinet.slantAngleDeg = 60.0;
         CHECK(!validate(c).empty());
