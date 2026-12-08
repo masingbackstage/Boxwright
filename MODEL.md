@@ -14,7 +14,7 @@ This document defines every equation the IR generator solves, the assumptions be
 | Time dependence | $e^{j\omega t}$. Outgoing spherical wave $e^{-jkR}/R$. $k=\omega/c$. |
 | Air | $\rho_0$, $c$ computed from temperature $T$ (default 20 °C) and static pressure (101 325 Pa) by ideal gas: $c = 331.3\sqrt{1+T/273.15}$, $\rho_0 = P_0/(R_{air}T_K)$. Viscosity $\mu$, heat-capacity ratio $\gamma=1.4$, Prandtl number $Pr=0.71$. All in `core/include/boxwright/physics/constants.hpp` with sources. |
 | Acoustic impedance | $Z_a = p/U$ (Pa·s/m³), $U$ volume velocity (m³/s). Mechanical $Z_m = F/v$. $Z_m = S^2 Z_a$ for a piston. |
-| Coordinates | Cabinet frame: origin at the lower-left corner of the **front face of the baffle**, $x$ right, $y$ up, $z$ out of the cabinet toward the listener. Internal cavity occupies $z\in[-L_z-t_b,\,-t_b]$. |
+| Coordinates | Cabinet frame: origin at the lower-left corner of the **front face of the baffle**, $x$ right, $y$ up, $z$ out of the cabinet toward the listener. Internal cavity occupies $z\in[-L_z-t_b,\,-t_b]$ for a rectangular box. For a slanted cabinet (§5.6) the baffle is bent at $y=H/2$, each driver has its own frame (§5.6.6), and the cavity is the polygon of §5.6.1. |
 | Signal | The plugin input sample is interpreted as **amplifier open-circuit voltage** $E$ (1.0 full scale = 1 V before the output gain stage, see §11.6). The IR is mic output per volt. |
 
 ---
@@ -189,7 +189,7 @@ Cost control: the waveguide depends only on speaker geometry/modes, mounting, $t
 
 ### 4.3 Rear duct for front-loaded mounting
 
-For a front-loaded speaker the cutout lies **behind** the cone: the cone's back radiates through the basket and the cutout (length $t_b$, radius $a_{cut}$) into the cavity. Modelled as a plane-wave transmission line (2×2 transfer matrix) between the cone's rear face and the cavity port at the inner baffle face; its input impedance replaces the bare cavity impedance at that driver's rear (§5). Valid while the duct's first non-planar mode is cut off: $f < 1.84\,c/(2\pi a_{cut})$ (≈ 700 Hz for a 280 mm cutout); above that the rear load is in the diffuse/statistical regime of §5.4 anyway, where only the duct's added mass is kept. For rear-loaded mounting the cone's back is directly in the cavity (no duct): rear load is the cavity impedance at the driver position.
+For a front-loaded speaker the cutout lies **behind** the cone: the cone's back radiates through the basket and the cutout (length $t_b$, radius $a_{cut}$) into the cavity. Modelled as a plane-wave transmission line (2×2 transfer matrix) between the cone's rear face and the cavity port at the inner baffle face; its input impedance replaces the bare cavity impedance at that driver's rear (§5). Valid while the duct's first non-planar mode is cut off: $f < 1.84\,c/(2\pi a_{cut})$ (≈ 700 Hz for a 280 mm cutout); above that the rear load is in the diffuse/statistical regime of §5.4 anyway, where only the duct's added mass is kept. For rear-loaded mounting the cone's back is directly in the cavity (no duct): rear load is the cavity impedance at the driver position. For a driver on the tilted plane of a slanted cabinet (§5.6) the duct lies along that driver's axis $\hat n_i$, and its length $t_b$ is measured along $\hat n_i$.
 
 ### 4.4 Front-cavity resonance (diagnostic and test 8)
 
@@ -203,11 +203,11 @@ Reported as the lowest frequency where $\text{Im}\,Z^f_{00}$ (rigid-mode front l
 
 $$L_x = W - 2t_w,\quad L_y = H - 2t_w,\quad L_z = D - t_b - t_{back},\qquad V_{net} = L_xL_yL_z - \sum_i V_{drv,i} - V_{brace}.$$
 
-$V_{drv}$ (magnet + basket) and bracing are removed from the volume (compliance) only; the modal basis remains that of the full rectangle (they are not modelled as scatterers — stated limitation). $t_{back}=0$ for a fully open back.
+$V_{drv}$ (magnet + basket) and bracing are removed from the volume (compliance) only; the modal basis remains that of the full rectangle (they are not modelled as scatterers — stated limitation). $t_{back}=0$ for a fully open back. For the slanted cabinet (§5.6.1) $L_y$ and $L_z$ are the bounding dimensions of the internal cross-section, and $V_{box}=L_xA_\Omega$ with $A_\Omega$ the area of that cross-section.
 
 ### 5.2 Closed box: modal Green's function with mutual coupling
 
-Rigid-wall modes $\Psi_{\mathbf n}(\mathbf x) = \cos\frac{n_x\pi x}{L_x}\cos\frac{n_y\pi y}{L_y}\cos\frac{n_z\pi z'}{L_z}$, $\omega_{\mathbf n} = c\pi\sqrt{(n_x/L_x)^2+(n_y/L_y)^2+(n_z/L_z)^2}$, norm $\Lambda_{\mathbf n} = \frac{1}{\varepsilon_{n_x}\varepsilon_{n_y}\varepsilon_{n_z}}$ ($\varepsilon_0=1,\ \varepsilon_{n>0}=2$).
+Rigid-wall modes $\Psi_{\mathbf n}(\mathbf x) = \cos\frac{n_x\pi x}{L_x}\cos\frac{n_y\pi y}{L_y}\cos\frac{n_z\pi z'}{L_z}$, $\omega_{\mathbf n} = c\pi\sqrt{(n_x/L_x)^2+(n_y/L_y)^2+(n_z/L_z)^2}$, norm $\Lambda_{\mathbf n} = \frac{1}{\varepsilon_{n_x}\varepsilon_{n_y}\varepsilon_{n_z}}$ ($\varepsilon_0=1,\ \varepsilon_{n>0}=2$). For the slanted cabinet the modes are those of §5.6.2 (cross-section eigenfunctions times the cosine across the width); the rest of this section applies unchanged.
 
 The acoustic transfer impedance from a volume-velocity source $U_j$ (driver $j$'s rear face, disk $D_j$) to the disk-averaged pressure at driver $i$:
 
@@ -215,7 +215,7 @@ $$Z^{cav}_{ij}(\omega) = \frac{\rho_0 c^2}{V_{eff}}\sum_{\mathbf n} \frac{j\omeg
 
 - The $\mathbf n = 0$ term is the **lumped compliance** $1/(j\omega C_{ab})$, $C_{ab}=V_{eff}/(\rho_0c^2)$, with its loss $\delta_0$ — so the closed-box resonance of test 1 is a consequence of this sum, not a separate formula.
 - Off-diagonal $i\ne j$ terms are the **mutual coupling** between drivers through the shared air (all drivers see one volume, not $V/N$ each).
-- Disk averaging (numerical, 2-D Gauss over the disk, 16–64 points) gives each driver's finite-size coupling to each mode, and depends on the driver's $(x,y)$ — layout enters here.
+- Disk averaging (numerical, 2-D Gauss over the disk, 16–64 points) gives each driver's finite-size coupling to each mode, and depends on the driver's position in its plane ($x,y$; for the slanted cabinet also the plane it lies on, §5.6.3) — layout enters here.
 - **Truncation residual**: modes with $\omega_{\mathbf n} > \omega_{trunc}$ ($\omega_{trunc} = 2\,\omega_{switch}$, and at most `maxModes` modes) are replaced by their quasi-static (mass-like) sum: $Z^{res}_{ij} = j\omega M^{res}_{ij}$, where $M^{res}_{ii}$ = (low-frequency radiation mass of a baffled piston of the driver's area, $8\rho_0/(3\pi^2 a)$) minus the static mass already carried by the retained modes, clamped ≥ 0; $M^{res}_{i\ne j}$ = $\rho_0/(2\pi d_{ij})$ minus retained part, clamped. This restores the local near-field air mass a truncated modal sum misses.
 
 ### 5.3 Losses: lining and fill
@@ -277,6 +277,79 @@ Physics that emerges: low-frequency front/rear cancellation (dipole), cavity-ope
 
 ---
 
+### 5.6 Slanted cabinet (`Layout::L4x12Slant`)
+
+The front baffle is bent at the hinge $y_j=H/2$: the lower half stays in the plane $z=0$, and the upper half leans back by the slant angle $\theta$ (`Cabinet::slantAngleDeg`, $0\le\theta<90^\circ$). The back and side panels keep their planes. At $\theta=0$ every formula of this section reduces to the rectangular box of §5.2–§5.4 (same modes, same $Z^{cav}$, same radiation), and the slanted code path is checked against that box (§16 rows 25–28 and 34). Scope: closed back, no panels, layout `L4x12Slant` only (§5.6.7).
+
+**5.6.1 Geometry.** In the cabinet frame of §0 the outer baffle is
+
+$$z_{out}(y)=\begin{cases}0, & 0\le y\le H/2,\\ -(y-H/2)\tan\theta, & H/2\le y\le H,\end{cases}$$
+
+with outward normal $\hat n_u=(0,\sin\theta,\cos\theta)$ and up-slope tangent $\hat t=(0,\cos\theta,-\sin\theta)$ on the upper half, so that $\hat x\times\hat t=\hat n_u$. The top panel is horizontal at $y=H$ and its front edge lies at $z=-(H/2)\tan\theta$; the back panel is at $z=-D$; the side panels are at $x=0$ and $x=W$. The internal dimensions are $L_x=W-2t_w$, $L_y=H-2t_w$ and $L_z=D-t_b-t_{back}$, the bounding box of the cross-section. The internal cross-section $\Omega$ in the $(y,z)$ plane is the pentagon with vertices
+
+$$Q_1=(t_w,\,-t_b),\quad Q_2=\Bigl(\tfrac H2-t_b\tan\tfrac\theta2,\,-t_b\Bigr),\quad Q_3=\Bigl(H-t_w,\,-\bigl(\tfrac H2-t_w\bigr)\tan\theta-\tfrac{t_b}{\cos\theta}\Bigr),$$
+$$Q_4=\bigl(H-t_w,\,-(D-t_{back})\bigr),\quad Q_5=\bigl(t_w,\,-(D-t_{back})\bigr).$$
+
+$Q_2$ is where the inner face of the lower baffle meets the inner face of the upper baffle (the outer plane moved by $t_b$ along $-\hat n_u$), and $Q_3$ is where the upper inner face meets the inner face of the top. The interior angles are $\pi/2$ at $Q_1$, $Q_4$, $Q_5$, $\pi-\theta$ at $Q_2$ and $\pi/2+\theta$ at $Q_3$, so $\Omega$ is convex. The geometry is admissible only if $H/2-t_b\tan(\theta/2)>t_w$ and $z_{Q_3}>z_{Q_4}$; otherwise it is refused (§5.6.7).
+
+In the internal frame of §5.1, $x'=x-t_w$, $y'=y-t_w$, $z'=-(z+t_b)$ (so $z'=0$ on the inner face of the lower baffle and $z'=L_z$ on the inner face of the back), $\Omega$ has vertices $(0,0)$, $(L_{y2},0)$, $(L_y,h_3)$, $(L_y,L_z)$, $(0,L_z)$, where
+
+$$L_{y2}=\tfrac H2-t_w-t_b\tan\tfrac\theta2,\qquad h_3=\bigl(\tfrac H2-t_w\bigr)\tan\theta+t_b\Bigl(\tfrac1{\cos\theta}-1\Bigr).$$
+
+It is the rectangle $[0,L_y]\times[0,L_z]$ with one right triangle removed, so
+
+$$A_\Omega=L_yL_z-\tfrac12\,(L_y-L_{y2})\,h_3,\qquad V_{box}=L_x\,A_\Omega,\qquad S_{int}=2A_\Omega+L_x\,P_\Omega,$$
+
+with $P_\Omega$ the perimeter of $\Omega$, and $V_{net}=V_{box}-\sum_iV_{drv,i}-V_{brace}$ as in §5.1. At $\theta=0$, $h_3=0$ and $A_\Omega=L_yL_z$.
+
+**5.6.2 Cross-section modes and discretisation.** Let $\Phi_m$, $m=0,1,\dots$, be the Neumann eigenfunctions of $\Omega$ in the internal frame:
+
+$$\nabla_T^2\Phi_m+\kappa_m^2\Phi_m=0\ \text{in }\Omega,\qquad \partial_\nu\Phi_m=0\ \text{on }\partial\Omega,\qquad \frac1{A_\Omega}\int_\Omega\Phi_m\Phi_{m'}\,dA=\delta_{mm'},$$
+
+with $0=\kappa_0<\kappa_1\le\kappa_2\le\cdots$. Every corner of $\Omega$ is convex, so there is no corner singularity and standard finite-element convergence applies. The rigid-wall modes of the slanted box are, for $\mathbf n=(n_x,m)$ with $n_x\ge0$,
+
+$$\Psi_{\mathbf n}=\cos\frac{n_x\pi x'}{L_x}\,\Phi_m(y',z'),\qquad \omega_{\mathbf n}=c\sqrt{\kappa_m^2+\Bigl(\frac{n_x\pi}{L_x}\Bigr)^2},\qquad \Lambda_{\mathbf n}=\frac1{V_{box}}\int\Psi_{\mathbf n}^2\,dV=\frac1{\varepsilon_{n_x}}.$$
+
+At $\theta=0$, $\Phi_m=\sqrt{\varepsilon_{n_y}\varepsilon_{n_z}}\cos(n_y\pi y'/L_y)\cos(n_z\pi z'/L_z)$ and $\kappa_m^2=(n_y\pi/L_y)^2+(n_z\pi/L_z)^2$. Here $\Lambda_{\mathbf n}$ is the volume mean of $\Psi_{\mathbf n}^2$. §5.2 writes the unscaled cosine modes with $\Lambda_{\mathbf n}=1/(\varepsilon_{n_x}\varepsilon_{n_y}\varepsilon_{n_z})$. The two forms give the same $\bar\Psi_i\bar\Psi_j/\Lambda_{\mathbf n}$, so §5.2 is reproduced term by term.
+
+*Mesh.* $\Omega$ is meshed by a shear-mapped quadrilateral grid: $n_y$ columns with nodes at $y'_k$ (including $y'=L_{y2}$) and $n_z$ rows $z'_{kj}=z_{low}(y'_k)+\frac{j}{n_z}\bigl(L_z-z_{low}(y'_k)\bigr)$, where $z_{low}=0$ for $y'\le L_{y2}$ and $z_{low}$ rises linearly to $h_3$ at $y'=L_y$. Each quadrilateral is split into two triangles that carry six-node quadratic (P2) Lagrange elements. The mesh rule is: element edge length $h\le\lambda_1/5$, with $\lambda_1=c/f_1$ and $f_1=f_s\sqrt2$. The P2 nodes are spaced $h/2$ along each edge, so there are at least 10 per wavelength at the top of the crossover (§5.4). The accuracy this rule delivers is measured in §16 rows 25–27, not assumed.
+
+*Eigenproblem.* The stiffness $K$ and consistent mass $M$ are assembled from exact element integrals (a 3-point rule for $K$, a 6-point rule exact to degree 4 for $M$). The generalised problem $K\phi=\kappa^2M\phi$ is solved for all $\kappa\le\kappa_{max}=2\pi f_1/c$, with $\phi^{T}M\phi=A_\Omega$. Completeness is checked by Sylvester's law of inertia: the number of eigenvalues returned must equal the number of negative pivots of $K-\kappa_{max}^2M$.
+
+*Modes above $f_1$.* For $f_{\mathbf n}>f_1$ the crossover weight is $r=1$, so these modes have zero weight in §5.2 and §5.4, both in the modal sum and in the static-mass subtraction. They are not computed; the continuum and the residual of §5.4 carry them.
+
+**5.6.3 Driver coupling.** Driver $i$ has its outer centre $\mathbf C_i=(x_i,\,y_i,\,z_{out}(y_i))$ on the outer baffle, its axis $\hat n_i$ ($\hat z$ on the lower half, $\hat n_u$ on the upper half) and in-plane axes $\hat x$ and $\hat t_i$ ($\hat t_i=\hat y$ on the lower half). The layout `L4x12Slant` uses the driver positions of `L4x12` (rows at $y=H/2\pm0.155$ m), so its upper row lies on the tilted plane. The rear face of driver $i$ is the disk of radius $a_i$ of §5.2, in the inner plane through $\mathbf C_i^{in}=\mathbf C_i-t_b\hat n_i$:
+
+$$\mathbf P(r,\varphi)=\mathbf C_i^{in}+r\cos\varphi\,\hat x+r\sin\varphi\,\hat t_i,\qquad \bar\Psi_{\mathbf n,i}=\frac1{\pi a_i^2}\int_0^{a_i}\!\!\int_0^{2\pi}\Psi_{\mathbf n}\bigl(\mathbf P(r,\varphi)\bigr)\,d\varphi\,r\,dr,$$
+
+where $\Psi_{\mathbf n}$ at a point is the FE interpolant of §5.6.2 and the disk quadrature is that of §5.2. The disk must lie in $\Omega$ (§5.6.7). The formula of §5.2 for $Z^{cav}_{ij}$ then applies with these $\bar\Psi$ and the $\Lambda_{\mathbf n}$ above; the residual masses use the 3-D distance between rear-face centres.
+
+**5.6.4 Losses.** The wall admittance is the same on every wall, as in §5.3. The two side panels ($x'=0$ and $x'=L_x$, where $\cos^2=1$) each give $\int_\Omega\Phi_m^2\,dA=A_\Omega$. The lateral walls, $\partial\Omega\times[0,L_x]$, give $(L_x/\varepsilon_{n_x})\oint_{\partial\Omega}\Phi_m^2\,ds$. Hence
+
+$$\delta_{\mathbf n}=\frac{c}{2\Lambda_{\mathbf n}V_{box}}\,\text{Re}\,\beta\oint\Psi_{\mathbf n}^2\,dS=\frac{c\,\text{Re}\,\beta}{2V_{box}}\Bigl[2\varepsilon_{n_x}A_\Omega+L_x\oint_{\partial\Omega}\Phi_m^2\,ds\Bigr]\ \ (+\,\delta_{air}),$$
+
+with the boundary integral by a 3-point Gauss rule on each boundary element edge (exact for $\Phi_m^2$ on a P2 edge, a quartic). For the rectangle the bracket is $2\varepsilon_{n_x}L_yL_z+2L_x(\varepsilon_{n_y}L_z+\varepsilon_{n_z}L_y)$, and the formula reproduces the cosine-mode damping of §5.3.
+
+**5.6.5 Truncation, residual and continuum.** §5.2 and §5.4 apply with $V=V_{box}$, $S=S_{int}$, and the 3-D distances of §5.6.3. The modal sums carry the weights $1-r(\omega_{\mathbf n})$, which vanish for every mode not computed (§5.6.2), so the computed set is exact for those sums.
+
+**5.6.6 Front radiation.**
+
+(a) *Driver frames.* Each driver's waveguide (§4), its Rayleigh integral and its cross paths (§8.1) are evaluated in its own frame: origin $\mathbf C_i$, rotation $R_i=[\hat x\ \hat t_i\ \hat n_i]$. A field point enters as $\mathbf x_\ell=R_i^{T}(\mathbf x-\mathbf C_i)$, and the aperture is the plane $z_\ell=0$ with normal $+z_\ell$. The infinite-baffle assumption of §8.1 applies per plane, and points behind a driver's plane are handled by that driver's rule in §8.1. The mic pose is defined in the frame of its referenced driver (§10). For a single-plane cabinet $R_i=I$ and nothing changes.
+
+(b) *Edges.* §8.4 applies to each straight segment of the front outline, with the faces and exterior angles of its table.
+
+(c) *Mutual front radiation between planes.* For drivers on different planes, §6.2 is replaced by
+
+$$Z^{fm}_{ij}=\frac{j\omega\rho_0}{2\pi d_{ij}}\,e^{-jkd_{ij}}\,D_i\,D_j,\qquad D_k=\begin{cases}\dfrac{2J_1(ka_k s_k)}{ka_k s_k}, & c_k\ge0,\\[1.2ex] 0, & c_k<0,\end{cases}\qquad c_k=\hat n_k\cdot\hat u_k,\quad s_k=\sqrt{1-c_k^2},$$
+
+where $k\in\{i,j\}$, $\hat u_i=\hat d_{ij}$ and $\hat u_j=-\hat d_{ij}$ are the unit vectors from each driver toward the other, $d_{ij}=|\mathbf C_j-\mathbf C_i|$ and $\hat d_{ij}=(\mathbf C_j-\mathbf C_i)/d_{ij}$. $c_k<0$ means the other driver lies behind the plane of driver $k$, so $Z^{fm}_{ij}=0$ if either driver lies behind the other's plane. In the infinite-baffle model the coupling then has to pass the hinge, and it is omitted (§15 item 29). Each $c_k$ is taken from driver $k$ toward the other driver, so swapping $i$ and $j$ leaves $D_i$ and $D_j$ unchanged and $Z^{fm}$ is reciprocal. For coplanar drivers ($c_i=c_j=0$, $s_i=s_j=1$) it reduces to §6.2.
+
+**5.6.7 Admissibility and refusals.** The following raise `std::invalid_argument` when the configuration is validated: (i) an open or half-open back with the slant (the opening patches of §5.5 are not built on the prism); (ii) `enablePanels` with the slant (§9 is not built on the prism); (iii) a nonzero `slantAngleDeg` with a layout other than `L4x12Slant`; (iv) $\theta\notin[0^\circ,90^\circ)$, or an inadmissible $\Omega$ (§5.6.1); (v) a driver whose cutout (its outer radius) crosses the hinge line $y=H/2$, or whose rear disk (§5.6.3) is not inside $\Omega$.
+
+**5.6.8 Checks.** §16 rows 25–35. The hinge wedge's zero at $\theta=0$ and its match to the GTD coefficient at a tilt are row 30.
+
+---
+
 ## 6. Coupled solution per frequency
 
 ### 6.1 Per-driver reduction
@@ -299,7 +372,7 @@ $\mathbf Z^{drv}$ ($N_d\times N_d$) is the electrical impedance matrix of all dr
 
 ### 6.2 Front mutual radiation
 
-Between driver apertures $i\ne j$ at centre distance $d_{ij}$: $Z^{fm}_{ij} = \frac{j\omega\rho_0}{2\pi d_{ij}}e^{-jkd_{ij}}\,\frac{2J_1(ka_i)}{ka_i}\frac{2J_1(ka_j)}{ka_j}$ (baffled point-source approximation with piston directivity at grazing incidence). Valid for $d_{ij} \gtrsim 2a$ (true for all standard layouts); the baffle is treated as infinite for this term (edges are a second-order correction to a second-order effect).
+Between driver apertures $i\ne j$ at centre distance $d_{ij}$: $Z^{fm}_{ij} = \frac{j\omega\rho_0}{2\pi d_{ij}}e^{-jkd_{ij}}\,\frac{2J_1(ka_i)}{ka_i}\frac{2J_1(ka_j)}{ka_j}$ (baffled point-source approximation with piston directivity at grazing incidence). Valid for $d_{ij} \gtrsim 2a$ (true for all standard layouts); the baffle is treated as infinite for this term (edges are a second-order correction to a second-order effect). For drivers on the two planes of a slanted cabinet the rule of §5.6.6(c) replaces the in-plane factors; it reduces to the formula above for coplanar drivers.
 
 ### 6.3 Electrical network
 
@@ -322,6 +395,8 @@ For a field point $\mathbf x$ in front of the baffle, each driver's aperture pla
 $$p(\mathbf x) = \frac{j\omega\rho_0}{2\pi}\int_{A} u_z(\mathbf y)\,\frac{e^{-jkR}}{R}\,dA,\qquad R = |\mathbf x-\mathbf y|,$$
 
 with $u_z = \sum_m u^{ap}_m\psi_m(r)$. No far-field approximation is made; close distances (0–10 cm) are evaluated directly.
+
+**Driver frames.** Each driver's Rayleigh integral, waveguide and cross paths are evaluated in that driver's own frame (§5.6.6(a)). For a cabinet whose front is one plane the frame is the cabinet frame, and the formulas above are written in it.
 
 **Discretization.** Rings in $r$ × azimuthal segments; the azimuthal count per ring is chosen adaptively so the path-length variation across a patch is $<\lambda_{min}/8$ (one segment when the mic is on the axis). The integral is evaluated **in the time domain as a delay histogram**: each patch contributes an impulse $w_i\,\delta(t-R_i/c)/R_i$ for each aperture mode $m$; impulses are written with a band-limited fractional-delay kernel (Kaiser-windowed sinc, 32 taps, at $2\times$ the output rate), then one FFT per $(i,m)$ gives $G_{i,m}(\omega)$ exactly up to the kernel bandwidth. Multiplying by $j\omega\rho_0/(2\pi)$ completes the Rayleigh integral. This is exact (not an interpolation) and costs O(patches × kernel + FFT).
 
@@ -359,7 +434,17 @@ $$\beta = \sum_{\pm\pm}\frac{\sin\big(\nu(\pi\pm\theta_S\pm\theta_R)\big)}{\cosh
 
 $\beta$ is frequency-independent, so the edge integral is again a delay histogram (same machinery as §8.1). The source is the driver aperture represented as a point at its centre on the wedge face (handled with the standard "source on the face" factor), weighted in frequency by the aperture's radiation toward the edge (grazing directivity $2J_1(ka)/(ka)$ for mode 0; per-mode directivity for higher aperture modes). Baffle W/H and the driver's position on it set all path lengths and angles; the baffle step (half-space → full-space, 6 dB at low frequency for a distant mic) and edge ripple emerge.
 
-For a slanted cabinet (phase 4) the upper/lower baffle junction is an additional wedge with exterior angle $\pi + $ slant angle.
+**Generic wedges (slanted cabinet, §5.6.6(b)).** The formula holds for any exterior angle $\theta_W$, with $\nu=\pi/\theta_W$ and each wedge's own face normals. The front outline of a slanted closed box is the set of straight wedges in the table below (cabinet frame, §5.6.1).
+
+| Edge | Location | $\theta_W$ |
+|---|---|---|
+| Bottom front | $y=0$, $z=0$, $0\le x\le W$ | $3\pi/2$ |
+| Side, lower part | $x=0$ and $x=W$, $0\le y\le H/2$ | $3\pi/2$ |
+| Hinge junction | $y=H/2$, $z=0$, $0\le x\le W$ (the two baffle planes meet) | $\pi+\theta$ |
+| Side, upper part | $x=0$ and $x=W$, $H/2\le y\le H$ | $3\pi/2$ |
+| Top front | $y=H$, $z=-(H/2)\tan\theta$, $0\le x\le W$ | $3\pi/2-\theta$ |
+
+The top-front exterior angle is $3\pi/2-\theta$ because the box's interior angle there is $\pi/2+\theta$. At $\theta=0$ the hinge is a flat baffle ($\nu=1$), and its BTM coefficient $\beta$ vanishes identically (§16 row 30). For $\theta>0$ it is a salient (convex) edge of the same kind as the box edges, with exterior angle $\pi+\theta$ and $\nu=\pi/(\pi+\theta)$; every driver's direct field is diffracted by it at first order (item 8 of §15).
 
 Normalization: the source strength is that of the free monopole of §8.1, $e^{-jkR}/(4\pi R)$ per unit, so the prefactor above carries an extra $1/(4\pi)$ relative to the bare BTM kernel; it is fixed independently by the GTD (Keller) wedge-coefficient limit in the tests.
 
@@ -515,7 +600,7 @@ $$s(\omega) = S_{cap}(\omega)\left[\alpha\,\bar p + (1-\alpha)\,\bar g\right],\q
 - Bars: averaging over the diaphragm (disk of radius $r_{cap}$, 7-point quadrature), so a large diaphragm loses HF off axis and in strongly non-uniform near fields — this falls out of evaluating the field at 7 points.
 - $S_{cap}(\omega)$: capsule transducer response, a mechanical model of the diaphragm (2nd-order diaphragm resonance $f_d, Q_d$ with peak height $G_d$, a 2nd-order LF corner $f_{lo}$ and a 2nd-order HF rolloff, all applied to the whole capsule output $\alpha\bar p+(1-\alpha)\bar g$; for small-diaphragm condensers the resonance is at the top of the band or above it; a large (≈ 1") diaphragm, with more mass for its tension, has it in the top octave, where it is the familiar presence peak): this is the *microphone's* frequency response, not a cabinet-dependent filter. Presets: "Dynamic cardioid (57-style), generic", "Ribbon figure-8, generic", "Small-diaphragm condenser, generic", "Large-diaphragm condenser, generic", "421-style dynamic cardioid, generic". Labelled generic in the UI.
 
-Mic placement parameters: speaker index, $x/y$ offset from cone centre, distance $d$ along the baffle normal from the chosen **reference plane** (dust-cap apex, cone rim / aperture plane, or grille/baffle front plane — shown in the UI), tilt angle and tilt azimuth (default: tilted toward cone centre).
+Mic placement parameters: speaker index, $x/y$ offset from cone centre, distance $d$ along the baffle normal from the chosen **reference plane** (dust-cap apex, cone rim / aperture plane, or grille/baffle front plane — shown in the UI), tilt angle and tilt azimuth (default: tilted toward cone centre). For the slanted cabinet the baffle normal in this sentence is the axis $\hat n_i$ of the referenced driver, and the offsets are measured in its frame (§5.6.6(a)).
 
 ---
 
@@ -565,8 +650,8 @@ All three are a single real scalar applied to $h$. No frequency-dependent proces
 |---|---|---|
 | L0 structural | Speaker FE modes, $q_n$, $\phi_{vc}$, normal-velocity profiles | Speaker preset |
 | L1 front path | $Z^f_i(\omega)$, $T_i(\omega)$, interior-field operator | L0, mounting, $t_b$, cutout, edge profile, $t_g$, grid |
-| L2 cavity | Mode list, disk/patch-averaged shapes, damping, residual masses, port set | W/H/D, $t_w$, $t_b$, $t_{back}$, layout, lining/fill, back type/opening, $T$, mounting (rear duct) |
-| L3 radiation | Aperture/edge/rear delay-histogram spectra $G(\omega)$; for a capsule inside a waveguide, the other drivers' disc-averaged mouth spectra and the duct index (§8.1), in the same entry | Mic pose & type geometry, layout, aperture radii, baffle W/H, back geometry, grid (the cross-path spectra depend on the same inputs as the direct aperture spectra, so no key is added) |
+| L2 cavity | Mode list, disk/patch-averaged shapes, damping, residual masses, port set | W/H/D, $t_w$, $t_b$, $t_{back}$, layout, slant angle (§5.6), lining/fill, back type/opening, $T$, mounting (rear duct) |
+| L3 radiation | Aperture/edge/rear delay-histogram spectra $G(\omega)$; for a capsule inside a waveguide, the other drivers' disc-averaged mouth spectra and the duct index (§8.1), in the same entry | Mic pose & type geometry, layout, slant angle (driver frames, edge wedges), aperture radii, baffle W/H, back geometry, grid (the cross-path spectra depend on the same inputs as the direct aperture spectra, so no key is added) |
 | L2b panels (§9.6) | Plate modes, $S$, $I$, $Z_a$ and the coupling set's $G_n$; mic-pose transfers $\mathbf T_k$ (keyed also by the cavity layer and the pose) | Wall W/H/D, $t_w$, $t_b$, $t_{back}$, material moduli, density and loss, tolex, boundary, cutouts, back type, $f_c$, L2, grid; the transfers also by mic pose and pattern |
 | L4 solve | Per-frequency coupled solve, IFFT, trim, fade, normalization | Everything (cheap: driver electrical, amp, wiring) |
 
@@ -642,6 +727,11 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 26. **Open-back causality status** (§5.4, §5.5; §16 rows 15 and 17). Test 6 and the driver-velocity precursor are met. Two §5.4 statements are not met as worded: the 1 dB step across the crossover (row 15), where the closed box also exceeds 1 dB and the modal reference has a larger step in the same band; and the −80 dB precursor of the inverse line $1/(S^2Z^{cav}_{ii}+R_0)$ (row 17), measured at about −50 dB in $[16,64)$ samples. $R_0$ is not defined in this document. Both checks are tagged `[!shouldfail]` and report their measured values; their bounds were not changed.
 27. **Close-mic cross paths** (§8.1, §11.3; §16 rows 18–24). The plane-mode mouth field of §8.1 was measured at the mouth of driver 0 in the 2x12 layout (disc radius $a=0.14$ m, disc gap 0.030 m, centre spacing 0.310 m), with driver 1 as the source. The level of driver 1 at driver 0's mouth, $\lvert\bar p_{01}/U_1\rvert$ relative to the baffled piston impedance $\lvert Z_0\rvert$ of §6.2, is $-11.0$, $-11.6$, $-13.5$, $-24.0$ and $-32.1$ dB at 100, 250, 500, 1000 and 2000 Hz. The disc average is the mouth field only below the first cut-on of the mouth, $f_c=1.8412\,c/(2\pi a)\approx 0.72$ kHz. The on-axis value of the mouth departs from the disc average by $3.3$, $5.5$, $24$, $207$ and $752$ % at 100, 250, 500, 1000 and 2000 Hz, so above cut-on the disc average is no longer the mouth field. The first non-planar mouth mode decays over $1/\kappa\approx 0.11$ m at 500 Hz; with the capsule about 41 mm below the baffle front (§15 item 24) it still carries $e^{-\kappa\Delta}\approx 0.68$ of its mouth amplitude. The 24 % departure at 500 Hz (≈ 2 dB in magnitude) is the plane-mode error at that frequency. The on-plane limit is continuous with the front field: 0.0001 dB over 20–500 Hz, and 0.9 % complex at 498 Hz (the $k\delta$ phase of the 1 mm carry). The 6 × 12 disc rule agrees with a 24 × 24 midpoint rule to 0.0004, 0.0001 and 0.0018 dB at 100, 250 and 500 Hz. The earliest cross arrival of the test geometry is 0.2177 ms, against the §11.3 bound $g/c=0.2040$ ms. Omitted: the duct standing wave, the mouth radiation load, the edge diffraction of the other drivers when the capsule is in a waveguide, and any non-planar mouth mode in the carry. The test-6 pre-onset window is empty at the close mic ($t_0=0.0583$ ms = 2.8 samples at 48 kHz, guard 32 samples), so that check is not applicable there (§16 row 22).
 28. **Time-aliasing residual of the cavity modes** (§11.4). For `generic-1x12-open-combo` with its own 2048-sample IR (cap 32768) the tail residual is −86.3 dB and no warning is raised. At 1024 samples (cap 16384) it is −73.1 dB and the aliasing warning appears; at 22.05 kHz with 1024 samples it is −55.4 dB. With the cavity modes disabled it is −82.9 dB at $N_{fft}=4096$, with no warning; removing breakup changes it by 0.6 dB, removing the grille, tolex or edge diffraction changes nothing, and a closed back is worse (−63.4 dB). With no lining, the cavity modes are damped by the bare-wall absorption $\alpha=0.03$ ($\text{Re}\,\beta=\alpha/8$, `kBareWoodAbsorption`) and by the opening where there is one, so their ring-down outlasts the cap's span, and the check reads the second half of the buffer, which still holds about −73 dB. The multi-driver presets carry the same warning. At the 32768 cap their residuals are −74.5 dB (2x12 closed) and −67.6 dB (4x12 closed) at the close mic, and −70.4 dB and −63.3 dB at a 1 m mic. With the cavity modes disabled, the 2x12 close-mic residual is −83.6 dB, but the 4x12 residual at 1 m is still −73.5 dB, so a second source is not identified. The cap and the −80 dB threshold are unchanged, and the IRs above do not meet the §11.4 threshold; the engine flags each one.
+29. **Slanted cabinet: front coupling between planes** (§5.6.6(c)). Drivers on different planes are coupled through the front only when each lies in front of the other's plane. Otherwise the path must go round the hinge, and it is omitted. The rule is symmetric and reduces to §6.2 exactly at $\theta=0$, where the rows are coplanar. It is discontinuous at $\theta=0^+$: for any $\theta>0$ the upper row lies behind the lower plane, so the cross-plane term drops from its in-plane value to zero. The true coupling is a diffraction problem that varies continuously with $\theta$ and $ka$; the next model up (hinge diffraction of the mutual term) is not implemented, and no test bounds the size of the jump.
+30. **Slanted cabinet: first-order edges only** (§5.6.6(b)). The side edges bend at the hinge and the top-front edge meets the side panels at corners. Each straight segment is diffracted at first order (item 8 applies), and the vertex terms at the bends are not included.
+31. **Slanted cabinet: cross-section discretisation and truncation** (§5.6.2). The cross-section is P2 at 10 nodes per wavelength at $f_s\sqrt2$. Modes above $f_s\sqrt2$ carry no weight and are not computed, so no convergence is claimed above that frequency. The accuracy is that of §16 rows 25–27 only.
+32. **Slanted cabinet: scope** (§5.6.7). Open and half-open backs, panels, and layouts other than `L4x12Slant` are refused. The patch model of §5.5 and the panel model of §9 are not built on the prism.
+33. **Slanted cabinet: shielding of the lower drivers at the close mic.** The default close mic sits 2 cm from the dust cap of an upper driver (index 0 or 1, §10). Its point lies inside that driver's waveguide, so the other upper drivers reach it through that mouth (cross paths, §8.1). At $\theta>0$ the point is also behind the plane of the lower drivers ($z<0$ in the cabinet frame), so their direct paths and their paths through the upper mouth are omitted with a warning, as §8.1 prescribes. The hinge diffraction that would carry them is the same missing model as item 29 and is not implemented. At $\theta=0$ the rows are coplanar and nothing is omitted.
 
 ---
 
@@ -669,10 +759,21 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 | 18 | Close mic: on-plane continuity (§8.1) | Coplanar discs, $a=0.14$ m, 2.5 $a$ apart: $\lvert 20\log_{10}(\lvert p_{on}\rvert/\lvert p_{front}\rvert)\rvert \le 0.5$ dB, and complex error $\le 0.06\,\lvert p_{front}\rvert$ for the on-plane value carried inward by $\delta=1$ mm, 20–500 Hz (stated before the run). Measured 0.0001 dB (23 Hz) and 0.0091 (498 Hz). Pass. |
 | 19 | Close mic: on-plane termination and refusals (§8.1) | On the plane at $\rho=a(1+10^{-9})$, $1.5a$ and $3a$: finite spectra, so the ring construction ends. On the disc ($\rho=0.5a$) and behind the plane ($z=-1$ cm): `std::invalid_argument`. Pass. |
 | 20 | Close mic: onset bound (§11.3) | Coplanar discs at 2.5 $a$, lateral gap $g=0.5a$: $c\cdot\text{min delay}\in[\,g-\lambda_{min}/8,\; g+a/2\,]$. Measured 0.2177 ms against $g/c=0.2040$ ms. Pass. |
-| 21 | Close mic: presets, layouts, speaker 1, baffle plane at 0 cm (§8.1) | All seven builtin cabinet presets; the four layouts; speaker index 1 and the baffle-plane reference at 0 cm, for 2x12 and 4x12; 48 kHz, default render. Each IR is finite, peaks above $10^{-4}$ of full scale, and raises no "omitted" or "behind the baffle plane" warning. Pass. Aliasing warnings and residuals are reported, not asserted (§15 item 28). |
+| 21 | Close mic: presets, layouts, speaker 1, baffle plane at 0 cm (§8.1) | The seven builtin cabinet presets that exist before §5.6, and the four layouts other than `L4x12Slant` (the slanted preset and layout are excluded here: their shielding warnings are expected, §15 item 33, and row 31 covers them); speaker index 1 and the baffle-plane reference at 0 cm, for 2x12 and 4x12; 48 kHz, default render. Each IR is finite, peaks above $10^{-4}$ of full scale, and raises no "omitted" or "behind the baffle plane" warning. Pass. Aliasing warnings and residuals are reported, not asserted (§15 item 28). |
 | 22 | Close mic: test-6 pre-onset criterion (2x12, 4x12) | Trim off. The pre-onset window $\lfloor t_0 f_s-32\rfloor$ is empty ($t_0=0.0583$ ms = 2.8 samples), so the criterion is not applicable here. It is asserted only when the window is non-empty; none is asserted. |
 | 23 | Close mic: determinism (2x12, 4x12) | Cold engine, second cold engine and warm engine give bit-identical IRs and equal config hashes. Pass. |
 | 24 | Close mic: quadrature and plane-mode measurement (§8.1, §15 item 27) | Disc average (6 × 12) against a 24 × 24 midpoint rule at 100, 250 and 500 Hz: $\le 0.1$ dB and complex relative error $\le 0.0116$ (measured $\le 0.0018$ dB and $\le 2.4\cdot10^{-4}$). The levels and on-axis departures of §15 item 27 are printed, not asserted. Pass. |
+| 25 | Slanted box, θ = 0: cross-section modes (`[slant]`) | First 20 eigenvalues of §5.6.2 at the default mesh (κ₀ = 0 included) against the rectangle $\kappa^2=(n_y\pi/L_y)^2+(n_z\pi/L_z)^2$, sorted: relative error of κ ≤ 0.5 %; κ₀ ≤ 10⁻⁶ κ₁ (the constant mode's Rayleigh quotient is round-off of order ε κ²_max, about 2·10⁻⁷ κ₁ at the default geometry, so 10⁻⁸ is below what double precision can resolve). Stated before the run. |
+| 26 | Slanted box, θ = 0: rear impedance against `CavityModel` (`[slant]`) | 4×12 defaults, closed box, 4 drivers, 40 Hz – $f_s\sqrt2$. 1/3-octave power averages of $\lvert Z_{11}\rvert$ and $\lvert Z_{12}\rvert$ agree with the rectangular `CavityModel` within 0.3 dB in every band; $\max_f\lvert Z_{12}-Z^{ref}_{12}\rvert\le10^{-2}\max_f\lvert Z^{ref}_{11}\rvert$. Stated before the run. |
+| 27 | Slanted box: mesh convergence (`[slant]`) | Element edge $h$ halved (P2 at $h/2$): the lowest 10 cross-section frequencies at θ = 0 and θ = 30° change by < 0.1 % (relative). |
+| 28 | Slanted box, θ = 30°: non-rectangular cross-section (`[slant]`) | (a) $V_{box}$ equals $L_xA_\Omega$ with $A_\Omega$ from the rectangle-minus-triangle formula of §5.6.1, and equals $L_x$ times the shoelace area of $Q_1\dots Q_5$, both to $10^{-12}$ relative. (b) The first non-zero cross-section mode at the default mesh agrees with the mesh halved twice ($h/4$) within 0.05 %. |
+| 29 | Slanted box, θ = 30°: reciprocity and passivity (`[slant]`) | Rear impedance of the four 4×12 drivers, 1 Hz – $f_s\sqrt2$, 1001 points: $\max\lvert Z_{ij}-Z_{ji}\rvert/\max\lvert Z\rvert\le10^{-9}$; smallest eigenvalue of the Hermitian part $\ge-10^{-9}\,\mathrm{tr}$ at each point; $\lvert Z^{fm}_{ij}-Z^{fm}_{ji}\rvert\le10^{-12}\lvert Z^{fm}_{ij}\rvert$ for every pair. |
+| 30 | Slanted box: junction wedge (`[slant]`, `[radiation]`) | (a) At θ = 0 the BTM sum of the hinge wedge vanishes to $10^{-12}$ for all source and observer angles on a 36 × 36 grid. (b) At θ = 30° its far-field BTM coefficient agrees with the GTD (Keller) coefficient for exterior angle π + θ, the reference of the §8.4 normalisation, within 1 % at 60 observer angles away from the shadow boundaries. |
+| 31 | Slanted box: engine, finite IR (`[slant]`, `[solve]`) | `generic-4x12-slant-closed` at 48 kHz, for the default close mic and for a mic at 1 m: every sample finite, peak above $10^{-4}$ of full scale. Omitted-path warnings are reported, not asserted (§15 item 33). |
+| 32 | Slanted box: test 6 at four rates (`[slant]`, `[validation]`, `[test6]`) | Row 6 criteria for the slant preset at 44.1, 48, 88.2 and 96 kHz (default close mic and 1 m); repeated runs bit-identical. If the long-ring residual of §15 item 28 occurs at a rate, that case is tagged `[!shouldfail]` and its measured values are printed; no bound is changed. |
+| 33 | Slanted box: determinism (`[slant]`) | Cold, second cold and warm engine give bit-identical IRs and equal config hashes (as row 23). |
+| 34 | Slanted box at θ = 0 against the straight 4×12 (`[slant]`) | `L4x12Slant` at θ = 0 and `L4x12`, same closed cabinet, default close mic and 1 m: 1/3-octave magnitudes in 100 Hz–2 kHz agree within 0.2 dB; IR peak sample within 1 sample at 48 kHz. |
+| 35 | Slanted box: refusals (`[slant]`) | `std::invalid_argument` for: open or half-open back; panels enabled; nonzero slant with a layout other than `L4x12Slant`; θ ≥ 90° or an inadmissible Ω; a driver cutout crossing the hinge. |
 
 Additional internal tests: duct mode-matching convergence in $N_s, N_b$; waveguide interpolation error (§4.2); open-back continuity as opening → 0 (→ closed box); $f_{switch}$ crossover continuity and causality (§5.4); FE mesh convergence and rigid-mode frequency; Miki validity flags; reciprocity ($Z^f$ symmetric, $Z^{cav}$ symmetric).
 
