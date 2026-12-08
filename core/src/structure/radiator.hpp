@@ -16,6 +16,12 @@ namespace bw::structure::detail {
 // Relative threshold of the consistency warnings (MODEL §2.1, §3.1, §3.2: "warn > 5 %").
 inline constexpr double kConsistencyWarnRelative = 0.05;
 
+// Refusal bound on the FE suspension mode: |omega_FE0 / (1/sqrt(M_md C_ms)) - 1| above this means the lowest FE mode is
+// a bending mode of the shell, not the piston, and the radiator is outside the model (MODEL §3.2, consistency with T/S).
+// Set to the consistency-warning bound. Measured: 0.3 % (rigid flat disc), 0.3-0.9 % (shipped generic presets),
+// 3.0 % (flat disc at bending x 1e3, accepted), 12.9 % and -58 % (flat disc at x 1e2 and x 1, refused).
+inline constexpr double kSuspensionModeMaxRelative = 0.05;
+
 struct RadiatorModel {
     SpeakerMesh speaker;               // element mesh and front-surface samples
     fe::Boundary bc;                   // surround spring k_su and spider k_sp (after the static split)

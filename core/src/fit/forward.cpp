@@ -34,6 +34,12 @@ std::vector<double> driverAloneLevelDb(const SpeakerPreset& spIn, const Conditio
         throw std::invalid_argument("driverAloneLevelDb: drive voltage and distance must be positive");
     const FrequencyGrid grid{o.sampleRate, o.nfft};
     if (kHi > grid.numBins() - 1) throw std::invalid_argument("driverAloneLevelDb: kHi is beyond the Nyquist bin");
+    // Front-loaded aperture at the surround top (MODEL §4.1): the radiator must lie below it. A dust-cap apex above h_sur
+    // would put the radiator bands above the aperture plane, which is not a duct; the waveguide does not check this and
+    // would build the sections without an error, so the input is refused here.
+    if (structure::dustCapApexZ(sp.geometry) > sp.geometry.surroundHeight)
+        throw std::invalid_argument("driverAloneLevelDb: the dust-cap apex lies above the surround top, so the front-loaded "
+                                    "aperture would lie inside the radiator");
     const double nyquist = 0.5 * o.sampleRate;
     const Air air = makeAir();
     const driver::DerivedTS ts = driver::deriveTS(sp, air);

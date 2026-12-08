@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <numbers>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -246,6 +247,23 @@ void feModes(const detail::RadiatorModel& rad, const SpeakerPreset& sp, double M
         out.warnings.push_back("no constrained FE eigenpair below 1.5 fMax: rigid mode only");
         appendMode(out, smp, rigidMode(sp, smp, Mmd));
         return;
+    }
+    // Domain of the suspension-mode assumption (MODEL §3.2, consistency with T/S): the FE rigid-body mode must land at
+    // ω0 = 1/sqrt(M_md C_ms) in vacuo. If the lowest constrained mode is far from ω0 it is a bending mode of a flexible
+    // shell, not the piston: mode 0 is then misidentified, and its normalisation to unit neck displacement gives a volume
+    // displacement and modal coupling that are not the piston's (a flat disc of the generic material at the shipped
+    // bending stiffness has mode 0 at 41.8 Hz, not 99.8 Hz, and q0 = 20.15 S_d). That is outside the model, so the input
+    // is refused, not returned.
+    const double omega0 = 1.0 / std::sqrt(Mmd * sp.Cms);
+    const double dev = sol.omega[0] / omega0 - 1.0;
+    if (!(std::abs(dev) <= detail::kSuspensionModeMaxRelative)) {
+        char msg[512];
+        std::snprintf(msg, sizeof msg,
+                      "structure: the lowest constrained FE mode is at %.1f Hz, %s from the suspension frequency %.1f Hz "
+                      "of M_md and C_ms; the radiator is too flexible for the rigid-piston suspension model, so mode 0 is "
+                      "not the suspension mode. Stiffen the cone, dust cap or surround.",
+                      sol.omega[0] / kTwoPi, percentText(dev).c_str(), omega0 / kTwoPi);
+        throw std::invalid_argument(msg);
     }
     for (std::size_t k = 0; k < sol.omega.size(); ++k) {
         ModeFields m = feFields(rad.speaker.mesh, smp, sol.dof[k]);
