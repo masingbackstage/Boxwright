@@ -68,6 +68,8 @@ BoxwrightProcessor::BoxwrightProcessor(GeneratorFactory factory)
         snapshotDefaults_[k] = p != nullptr ? p->getDefaultValue() : 0.0f;
     }
 
+    presets_ = bw::presets::builtinCabinets();  // the program list: fixed from here on
+
     // One worker for realtime, one synchronous for offline renders. Each owns its generator, because an IrEngine is not
     // thread-safe (one instance per owner).
     worker_ = std::make_unique<IrWorker>(factory_(), channels_, true);
@@ -215,6 +217,28 @@ double BoxwrightProcessor::getTailLengthSeconds() const {
     return rate > 0.0 ? static_cast<double>(kIrLengthChoices[choice]) / rate : 0.0;
 }
 
+int BoxwrightProcessor::getNumPrograms() {
+    return static_cast<int>(presets_.size());
+}
+
+int BoxwrightProcessor::getCurrentProgram() {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    // Until a preset is loaded, and after a state load, the program reads 0 (PARAMS.md §4).
+    return loadedPreset_.value_or(0);
+}
+
+void BoxwrightProcessor::setCurrentProgram(int index) {
+    // A host also sets the program it restores. The program already reported is not loaded again, since that would undo the sound
+    // the host just restored.
+    if (index == getCurrentProgram()) return;
+    loadPreset(index);  // an index the processor does not hold is refused, and nothing changes
+}
+
+const juce::String BoxwrightProcessor::getProgramName(int index) {
+    if (index < 0 || index >= static_cast<int>(presets_.size())) return {};
+    return juce::String(presets_[static_cast<std::size_t>(index)].name);
+}
+
 void BoxwrightProcessor::getStateInformation(juce::MemoryBlock& destData) {
     // PARAMS.md §2: the APVTS tree, plus one child "Extra" that carries the stateVersion, the JSON settings and the A/B snapshots
     // (PARAMS.md §5).
@@ -259,6 +283,9 @@ void BoxwrightProcessor::setStateInformation(const void* data, int sizeInBytes) 
         parsed_ = parseExtra(extra_);
         bank_ = bank;
         ++extraRevision_;
+        // The program index is not saved in state, so a restored state reports program 0 until a preset is loaded.
+        loadedPreset_.reset();
+        due_.presets = true;
     }
     updateSnapshotStatus();
 }
@@ -303,6 +330,7 @@ std::vector<PendingEvent> BoxwrightProcessor::takePendingEvents() {
     CabinetConfig geometryConfig;
     StatusInfo status;
     SnapshotStatus snapshots;
+    std::optional<int> loaded;
     Due due;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
@@ -313,6 +341,7 @@ std::vector<PendingEvent> BoxwrightProcessor::takePendingEvents() {
         if (wantGeometry) geometryConfig = lastValid_->config;
         status = status_;
         snapshots = snapshotStatus_;
+        loaded = loadedPreset_;
         due = due_;
         due_ = Due{};
     }
@@ -325,12 +354,13 @@ std::vector<PendingEvent> BoxwrightProcessor::takePendingEvents() {
     }
     if (due.ir && result) out.push_back(PendingEvent{juce::Identifier{"ir"}, irPayload(result->ir, sampleRate, generation)});
     if (due.snapshots) out.push_back(PendingEvent{juce::Identifier{"snapshots"}, snapshotsPayload(snapshots)});
+    if (due.presets) out.push_back(PendingEvent{juce::Identifier{"presets"}, presetsPayload(presets_, loaded)});
     return out;
 }
 
 void BoxwrightProcessor::requestAllEvents() {
     std::lock_guard<std::mutex> lock(stateMutex_);
-    due_ = Due{true, true, true, true, true};
+    due_ = Due{true, true, true, true, true, true};
 }
 
 void BoxwrightProcessor::useTypicalSize() {
@@ -349,7 +379,7 @@ void BoxwrightProcessor::setMicPosition(float offsetXcm, float offsetYcm, float 
                             {ParamIndex::micDistance, distanceCm}});
 }
 
-void BoxwrightProcessor::setParametersAsGesture(std::initializer_list<std::pair<ParamIndex, float>> changes) {
+void BoxwrightProcessor::setParametersAsGesture(const std::vector<std::pair<ParamIndex, float>>& changes) {
     // A non-finite value (a malformed request from the page) changes nothing: clamping NaN would keep NaN in the tree.
     for (const auto& change : changes) {
         if (!std::isfinite(change.second)) return;
@@ -424,6 +454,29 @@ SnapshotReply BoxwrightProcessor::toggleSnapshot() {
 SnapshotStatus BoxwrightProcessor::snapshotStatus() const {
     std::lock_guard<std::mutex> lock(stateMutex_);
     return snapshotStatusLocked();
+}
+
+PresetReply BoxwrightProcessor::loadPreset(int index) {
+    if (index < 0 || index >= static_cast<int>(presets_.size())) {
+        return PresetReply{false, index, "Unknown cabinet preset."};
+    }
+    const bw::presets::CabinetPreset& preset = presets_[static_cast<std::size_t>(index)];
+    // The cabinet group as one gesture, the same path a snapshot recall takes. The mic and the output are not part of a preset.
+    setParametersAsGesture(cabinetPresetChanges(paramValuesFromConfig(preset.config)));
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        // A preset holds the default environment and model options, so both return to their defaults (empty strings). The custom
+        // speaker is kept: a preset does not replace it, and the Custom choice still works after a load.
+        extra_.environmentJson.clear();
+        extra_.modelOptionsJson.clear();
+        parsed_ = parseExtra(extra_);
+        ++extraRevision_;
+        loadedPreset_ = index;
+        due_.presets = true;
+    }
+    // One refresh for the whole load. The parameter changes and the extra change arrive together, so the worker gets one request.
+    refreshNow();
+    return PresetReply{true, index, {}};
 }
 
 void BoxwrightProcessor::setSnapshotValuesAsGesture(const SnapshotValues& values) {

@@ -75,6 +75,21 @@ std::string backTypeName(bw::BackType type) {
     return "closed";
 }
 
+// A length in metres as centimetres, to 0.1 cm. The presets are whole millimetres, so this drops the binary noise of the
+// conversion (0.46 m is 46.00000000000001 cm in binary).
+double centimetres(double metres) noexcept { return finite(std::round(metres * 1000.0) / 10.0); }
+
+// The layout's machine name in the presets event; the page maps it to a label.
+std::string layoutName(bw::Layout layout) {
+    switch (layout) {
+    case bw::Layout::L2x12: return "2x12";
+    case bw::Layout::L4x12: return "4x12";
+    case bw::Layout::L4x12Oversized: return "4x12-oversized";
+    case bw::Layout::Custom: return "custom";
+    default: return "1x12";
+    }
+}
+
 std::string mountingName(bw::Mounting mounting) {
     return mounting == bw::Mounting::FrontLoaded ? "front" : "rear";
 }
@@ -247,6 +262,31 @@ juce::var snapshotsPayload(const SnapshotStatus& status) {
     o->setProperty("active", status.active ? juce::var(text(snapshotSlotName(*status.active))) : juce::var());
     o->setProperty("filled", juce::var(filled.get()));
     o->setProperty("differs", status.differs);
+    return juce::var(o.get());
+}
+
+juce::var presetsPayload(const std::vector<bw::presets::CabinetPreset>& presets, std::optional<int> loaded) {
+    juce::Array<juce::var> items;
+    for (const auto& preset : presets) {
+        const bw::Cabinet& cab = preset.config.cabinet;
+        ObjectPtr o = new juce::DynamicObject();
+        o->setProperty("id", text(preset.id));
+        o->setProperty("name", text(preset.name));
+        o->setProperty("provenance", text(preset.provenance));
+        o->setProperty("note", text(preset.note));
+        o->setProperty("generic", preset.generic);
+        o->setProperty("layout", text(layoutName(cab.layout)));
+        o->setProperty("backType", text(backTypeName(cab.backType)));
+        o->setProperty("widthCm", centimetres(cab.width));
+        o->setProperty("heightCm", centimetres(cab.height));
+        o->setProperty("depthCm", centimetres(cab.depth));
+        o->setProperty("speakerName", text(preset.config.speaker.name));
+        items.add(juce::var(o.get()));
+    }
+    // The page highlights the loaded preset; -1 when none is loaded.
+    ObjectPtr o = new juce::DynamicObject();
+    o->setProperty("presets", juce::var(items));
+    o->setProperty("loaded", loaded.value_or(-1));
     return juce::var(o.get());
 }
 

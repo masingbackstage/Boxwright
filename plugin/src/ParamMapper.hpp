@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "boxwright/config/cabinet_config.hpp"
@@ -51,6 +52,15 @@ struct ParamValues {
 using RawParams = std::array<const std::atomic<float>*, kParamCount>;
 
 ParamValues readParamValues(const RawParams& raw) noexcept;
+
+// The plain values of a cabinet configuration: the inverse of mapToConfig for the cabinet, mounting, speaker and wiring
+// parameters. The mic and output fields keep their defaults. A half-open back's opening comes back as a percentage of the
+// internal back height, the unit of the opening-height parameter (PARAMS.md §1). Loading a built-in preset uses it.
+ParamValues paramValuesFromConfig(const bw::CabinetConfig& config);
+
+// The cabinet group (PARAMS.md §1: the first 20 parameters in ParamIndex order, layout through ampOutputResistance) with plain
+// values, one entry per parameter. A built-in preset sets exactly these; the mic and output parameters are not in the list.
+std::vector<std::pair<ParamIndex, float>> cabinetPresetChanges(const ParamValues& values);
 
 struct MappedConfig {
     bw::CabinetConfig config;

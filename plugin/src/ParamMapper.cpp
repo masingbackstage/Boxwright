@@ -73,6 +73,55 @@ int choiceValue(const RawParams& raw, ParamIndex p) noexcept {
 
 bool boolValue(const RawParams& raw, ParamIndex p) noexcept { return rawValue(raw, p) >= 0.5f; }
 
+// The inverses of the index maps above, for paramValuesFromConfig. Each returns the index of the same choice (PARAMS.md §1).
+int layoutIndexOf(bw::Layout layout) noexcept {
+    switch (layout) {
+    case bw::Layout::L2x12: return 1;
+    case bw::Layout::L4x12: return 2;
+    case bw::Layout::L4x12Oversized: return 3;
+    case bw::Layout::Custom: return 4;
+    default: return 0;
+    }
+}
+
+int backTypeIndexOf(bw::BackType type) noexcept {
+    switch (type) {
+    case bw::BackType::Open: return 1;
+    case bw::BackType::HalfOpen: return 2;
+    default: return 0;
+    }
+}
+
+int mountingIndexOf(bw::Mounting mounting) noexcept {
+    return mounting == bw::Mounting::FrontLoaded ? 0 : 1;
+}
+
+int edgeIndexOf(bw::EdgeProfile edge) noexcept {
+    switch (edge) {
+    case bw::EdgeProfile::Chamfer: return 1;
+    case bw::EdgeProfile::Roundover: return 2;
+    default: return 0;
+    }
+}
+
+int wiringIndexOf(bw::WiringKind kind) noexcept {
+    switch (kind) {
+    case bw::WiringKind::Parallel: return 1;
+    case bw::WiringKind::Series: return 2;
+    case bw::WiringKind::SeriesParallel: return 3;
+    default: return 0;
+    }
+}
+
+// The index of a speaker among the built-ins, or the Custom index when it is not one of them (PARAMS.md §1).
+int speakerIndexOf(const bw::SpeakerPreset& speaker) {
+    const std::vector<bw::SpeakerPreset> speakers = bw::presets::builtinSpeakers();
+    for (std::size_t i = 0; i < speakers.size(); ++i) {
+        if (speakers[i].id == speaker.id) return static_cast<int>(i);
+    }
+    return static_cast<int>(speakers.size());
+}
+
 }  // namespace
 
 ParamValues readParamValues(const RawParams& raw) noexcept {
@@ -112,6 +161,61 @@ ParamValues readParamValues(const RawParams& raw) noexcept {
     v.mixPct = rawValue(raw, ParamIndex::mix);
     v.bypass = boolValue(raw, ParamIndex::bypass);
     return v;
+}
+
+ParamValues paramValuesFromConfig(const bw::CabinetConfig& config) {
+    const bw::Cabinet& cab = config.cabinet;
+    ParamValues v;
+    v.layout = layoutIndexOf(cab.layout);
+    v.width = static_cast<float>(cab.width / kMetresPerCm);
+    v.height = static_cast<float>(cab.height / kMetresPerCm);
+    v.depth = static_cast<float>(cab.depth / kMetresPerCm);
+    v.wallThicknessMm = static_cast<float>(cab.wallThickness / kMetresPerMm);
+    v.baffleThicknessMm = static_cast<float>(cab.baffleThickness / kMetresPerMm);
+    v.backThicknessMm = static_cast<float>(cab.backThickness / kMetresPerMm);
+    v.backType = backTypeIndexOf(cab.backType);
+    if (cab.backType == bw::BackType::HalfOpen) {
+        // The inverse of the opening height in mapToConfig: a percentage of the internal back height.
+        const double innerHeight = cab.height - 2.0 * cab.wallThickness;
+        v.openingHeightPct = static_cast<float>(100.0 * cab.openingHeight / innerHeight);
+    }
+    v.liningThicknessMm = static_cast<float>(cab.liningThickness / kMetresPerMm);
+    v.liningCoveragePct = static_cast<float>(cab.liningCoverage / kFractionPerPercent);
+    v.fillFractionPct = static_cast<float>(cab.fillFraction / kFractionPerPercent);
+    v.grilleCloth = cab.grilleCloth;
+    v.mounting = mountingIndexOf(config.mounting.mounting);
+    v.cutoutDiameterCm = static_cast<float>(2.0 * config.mounting.cutoutRadius / kMetresPerCm);
+    v.edgeProfile = edgeIndexOf(config.mounting.edgeProfile);
+    v.edgeSizeMm = static_cast<float>(config.mounting.edgeSize / kMetresPerMm);
+    v.speaker = speakerIndexOf(config.speaker);
+    v.wiring = wiringIndexOf(config.wiring.kind);
+    v.ampOutputResistance = static_cast<float>(config.amp.outputResistance);
+    return v;
+}
+
+std::vector<std::pair<ParamIndex, float>> cabinetPresetChanges(const ParamValues& v) {
+    return {
+        {ParamIndex::layout, static_cast<float>(v.layout)},
+        {ParamIndex::width, v.width},
+        {ParamIndex::height, v.height},
+        {ParamIndex::depth, v.depth},
+        {ParamIndex::wallThickness, v.wallThicknessMm},
+        {ParamIndex::baffleThickness, v.baffleThicknessMm},
+        {ParamIndex::backThickness, v.backThicknessMm},
+        {ParamIndex::backType, static_cast<float>(v.backType)},
+        {ParamIndex::openingHeight, v.openingHeightPct},
+        {ParamIndex::liningThickness, v.liningThicknessMm},
+        {ParamIndex::liningCoverage, v.liningCoveragePct},
+        {ParamIndex::fillFraction, v.fillFractionPct},
+        {ParamIndex::grilleCloth, v.grilleCloth ? 1.0f : 0.0f},
+        {ParamIndex::mounting, static_cast<float>(v.mounting)},
+        {ParamIndex::cutoutDiameter, v.cutoutDiameterCm},
+        {ParamIndex::edgeProfile, static_cast<float>(v.edgeProfile)},
+        {ParamIndex::edgeSize, v.edgeSizeMm},
+        {ParamIndex::speaker, static_cast<float>(v.speaker)},
+        {ParamIndex::wiring, static_cast<float>(v.wiring)},
+        {ParamIndex::ampOutputResistance, v.ampOutputResistance},
+    };
 }
 
 MappedConfig mapToConfig(const ParamValues& p, const ParsedExtra& extra) {

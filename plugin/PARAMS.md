@@ -31,7 +31,7 @@ Float = `AudioParameterFloat` (range, step 0 unless given). Choice = `AudioParam
 | `speaker` | Choice | built-in speakers in `presets::builtinSpeakers()` order, then "Custom" | – | `speaker` (whole preset; "Custom" = the preset stored in the state tree, §2) |
 | `wiring` | Choice | Auto, Parallel, Series, Series-parallel | – | `wiring.kind` |
 | `ampOutputResistance` | Float | 0 – 50, `NormalisableRange::setSkewForCentre(2.0)` (2 Ω at mid travel) | Ω | `amp.outputResistance` |
-| `mic` | Choice | built-in mics in `presets::builtinMics()` order | – | `mic.model` |
+| `mic` | Choice | built-in mics in `presets::builtinMics()` order: dynamic cardioid (57-style), ribbon figure-8, small-diaphragm condenser, large-diaphragm condenser, 421-style dynamic cardioid | – | `mic.model` |
 | `micSpeaker` | Choice | 1, 2, 3, 4 (clamped to the driver count) | – | `mic.speakerIndex` |
 | `micOffsetX` | Float | −20 – 20 | cm | `mic.offsetX` |
 | `micOffsetY` | Float | −20 – 20 | cm | `mic.offsetY` |
@@ -45,6 +45,8 @@ Float = `AudioParameterFloat` (range, step 0 unless given). Choice = `AudioParam
 | `outputGain` | Float | −24 – +24 | dB | post-convolution gain in the processor (not physics; not part of the IR) |
 | `mix` | Float | 0 – 100 | % | dry/wet in the processor |
 | `bypass` | Bool | | – | host bypass parameter |
+
+Choice parameters are stored as indices in the saved state (§2), so appending a choice does not change a saved sound. Host automation and the §5 snapshots store the normalised value instead, which for a choice is the index divided by (count − 1). Appending a choice therefore changes which choice a stored normalised value selects. The `mic` list has five choices; it had three before the large-diaphragm and 421-style mics were appended, so a normalised 1.0 that selected the small-diaphragm condenser (index 2 of 3) now selects the 421-style dynamic (index 4 of 5). Automation and snapshots recorded against three mics are affected. `plugin/web/README.md` lists the decision that is open.
 
 Not automatable (state tree only): temperature (°C, default 20), static pressure, model options (`ModelOptions`), custom driver positions (layout Custom), custom speaker preset data, A/B snapshots (§5).
 
@@ -69,6 +71,7 @@ Events C++ → JS (`emitEventIfBrowserIsVisible`, JSON payloads, at most 30 per 
 | `geometry` | `{ width, height, depth, wall, baffle, back, backType, openingWidth, openingHeight, openingCenterY, cutoutRadius, mounting, drivers:[{x,y,coneRadius,depth,apexZ}], mic:{x,y,z,axis:[x,y,z]} }` lengths in metres, cabinet frame (MODEL §0); `backType` ∈ `"closed"|"open"|"halfOpen"`, `mounting` ∈ `"front"|"rear"` (names, not indices); `apexZ` = dust-cap apex z (negative: behind the baffle front plane) — for the 3D view |
 | `status` | `{ state: "idle"|"generating"|"invalid", errors:[...], speakerName, speakerProvenance, micName, generic:true|false }` |
 | `snapshots` | `{ active: "A"|"B"|null, filled: { A: bool, B: bool }, differs: bool }`; sent when it changes, and in reply to `requestState` (§5) |
+| `presets` | `{ presets: [{ id, name, provenance, note, generic, layout, backType, widthCm, heightCm, depthCm, speakerName }], loaded }`: the cabinet presets in `presets::builtinCabinets()` order. `layout` is `1x12`, `2x12`, `4x12` or `4x12-oversized`, `backType` is `closed`, `open` or `halfOpen`, and the sizes are cm to 0.1. `loaded` is the index of the preset last loaded, or -1 when none is (at start-up, and after a state load). Sent in reply to `requestState`, after `loadPreset`, and after a state load. |
 
 Native functions JS → C++ (`withNativeFunction`):
 
@@ -81,6 +84,9 @@ Native functions JS → C++ (`withNativeFunction`):
 | `storeSnapshot` | `{ slot: "A"\|"B" }` | copies the current settings into the slot and makes it active (§5); `{ ok, slot, error }` |
 | `recallSnapshot` | `{ slot: "A"\|"B" }` | applies the slot: its parameters as one gesture each, then its Extra settings (§5); `{ ok, slot, error }`, refused for an empty slot |
 | `toggleSnapshot` | `{}` | recalls the other slot (§5); `{ ok, slot, error }`, where `slot` is the slot recalled |
+| `loadPreset` | `{ index }`: the 0-based index in the `presets` list | `{ ok, index, error }`. Loads the cabinet group of that preset as one gesture, as a snapshot recall does. The mic and the output are not changed. The environment and model options return to their defaults, and the custom speaker is kept. An index the list does not hold is refused with `Unknown cabinet preset.` |
+
+**Programs.** The processor's programs are the cabinet presets: `getNumPrograms` is their number, `getProgramName` gives a name, and `setCurrentProgram` loads the preset through `loadPreset`. A host also sets the program when it restores a state, so `setCurrentProgram` does nothing for the index already reported; loading it again would undo the restored sound. `getCurrentProgram` is the loaded index, or 0 when none is loaded. `changeProgramName` is not supported. Known gaps: the program index is not saved in the state, so a restored state reports program 0 while the `presets` event reports `loaded` as -1; and since 0 also stands for none, a host cannot select preset 0 on a fresh instance, because it is already the current program. The page's list can select it.
 
 The UI must also run in a plain browser (`plugin/web/index.html` served by any static server, e.g. `python3 -m http.server` — ES modules do not load from `file://`) with a mock backend (`mock.js`) that provides the same relays/events with canned data, so it can be developed and screenshotted without a host.
 
@@ -128,3 +134,5 @@ Replies are `{ ok, slot, error }`. `slot` names the slot the operation was for (
 A state with `stateVersion` 0 or 1 has no snapshots. Both slots load empty, with no warning.
 
 **Page.** The panel shows each slot as `empty`, `stored`, `active`, or `changed` (the active slot whose settings have moved). It sends the three natives and redraws from the `snapshots` event, not from the replies. The mock (`plugin/web/mock.js`) follows these rules with normalised values, but it has no Extra settings, so its snapshots hold the 31 parameters only.
+
+**Choices after an append.** A choice is stored as its normalised value, index ÷ (count − 1). Appending a choice makes a stored value select a different one: a snapshot that held a normalised 1.0 for `mic` (the small-diaphragm condenser, index 2 of 3, before the mic list grew to five) now recalls the 421-style dynamic (index 4 of 5). The Extra settings and the state's own indices (§2) are not affected. Whether snapshots should store indices instead, with a `stateVersion` bump, is an open decision; see `plugin/web/README.md`.
