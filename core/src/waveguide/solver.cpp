@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 
 namespace bw::waveguide {
@@ -282,7 +283,8 @@ void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, const
 // Interior field (MODEL §4.2 item 3). Inside section s at depth ζ = z − z0 the modal state follows from the
 // back-face state (P_b, U_b) by the direct transfer; dp/dz = −j(ρω/S)·U holds for every mode of the section.
 bool evaluateInterior(const FrontPath::Impl& I, double omega, const BinSolution& st, const Vec3& pLocal,
-                      const Vec3& axisLocal, std::vector<cplx>& pressure, std::vector<cplx>& gradient) {
+                      const Vec3& axisLocal, std::vector<cplx>& pressure, std::vector<cplx>& gradient,
+                      const std::vector<double>* modeWeight) {
     const std::size_t M = static_cast<std::size_t>(I.M);
     pressure.assign(M, cplx{});
     gradient.assign(M, cplx{});
@@ -318,6 +320,14 @@ bool evaluateInterior(const FrontPath::Impl& I, double omega, const BinSolution&
         detail::besselJ0J1(al * r / sec.R, j0, j1);
         psi[i] = j0 / I.J0alpha[i];
         dpsi[i] = -(al / sec.R) * j1 / I.J0alpha[i];
+    }
+    // Disc average (MODEL §10): a weight per duct mode scales ψ_m in the modal sums below, so the axial terms become
+    // Σ_m weight_m ψ_m(ρ_c) · (modal coefficient). The radial term keeps the unweighted dψ_m: the closed form is used only
+    // for axis-normal discs (interiorDiscAnchors), where its factor (m_x x + m_y y)/r is exactly zero.
+    if (modeWeight != nullptr) {
+        if (modeWeight->size() < static_cast<std::size_t>(N))
+            throw std::logic_error("evaluateInterior: the mode weights must cover every duct mode of the section");
+        for (std::size_t m = 0; m < static_cast<std::size_t>(N); ++m) psi[m] *= (*modeWeight)[m];
     }
 
     // m̂·∇p for an axisymmetric field: (m_x x + m_y y)/r · ∂p/∂r + m_z · ∂p/∂z; g = (1/(jk)) m̂·∇p.

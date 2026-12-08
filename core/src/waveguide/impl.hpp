@@ -145,8 +145,11 @@ int sectionIndexOf(const FrontPath::Impl& I, const Vec3& pLocal);
 
 // Interior field at a point from an already solved state (solver.cpp). Returns false outside the stair-case.
 // Outputs per structural mode: pressure and g = (1/jk) m̂·∇p per unit modal velocity. `st` must hold Pback/Ubk.
+// `modeWeight` (nullable; one entry per duct mode of the point's section) scales each duct mode's shape ψ_m in the axial
+// terms. The disc closed form passes the Graf factors 2J1(x_m)/x_m here (MODEL §10); null leaves the evaluation unchanged.
 bool evaluateInterior(const FrontPath::Impl& I, double omega, const BinSolution& st, const Vec3& pLocal,
-                      const Vec3& axisLocal, std::vector<cplx>& pressure, std::vector<cplx>& gradient);
+                      const Vec3& axisLocal, std::vector<cplx>& pressure, std::vector<cplx>& gradient,
+                      const std::vector<double>* modeWeight = nullptr);
 
 // Field at a point inside the duct at bin `bin` (exact solve); implemented in solver.cpp. Returns false outside
 // the stair-case. Outputs per structural mode: pressure and g = (1/jk) m̂·∇p per unit modal velocity.

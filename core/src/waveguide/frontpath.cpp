@@ -363,6 +363,91 @@ FrontPath::InteriorAnchors FrontPath::interiorMicAnchors(const std::vector<Vec3>
     return A;
 }
 
+// Axis-normal capsule discs inside one section (MODEL §10). A tilted capsule keeps the quadrature: its transverse gradient
+// is not the axial derivative of the modes, so the Graf closed form does not cover it.
+bool FrontPath::discClosedFormApplies(const Vec3& centreLocal, double radius, const Vec3& axisLocal) const {
+    const Impl& I = *impl_;
+    constexpr double kAxisTol = 1e-12;  // relative size of the transverse part of the capsule axis
+    const double an = axisLocal.norm();
+    if (!(an > 0.0) || !(radius > 0.0)) return false;
+    if (std::abs(axisLocal.x) > kAxisTol * an || std::abs(axisLocal.y) > kAxisTol * an) return false;
+    const int s = sectionIndexOf(I, centreLocal);
+    if (s < 0) return false;
+    // Every disc point shares the centre's z, so all of them resolve to the section that holds the centre once the whole disc
+    // lies inside its radius: rho + a <= R_s. Then the quadrature and the closed form see the same modal state (MODEL §4.2).
+    // That needs one more condition. findSection (solver.cpp) takes the first section whose z-range, with its face tolerance,
+    // holds the point. On an interior junction plane two sections claim the z, and disc points at other radii would be
+    // assigned to the first one, not to the centre's section. Such a disc keeps the quadrature. This is conservative: equal radii
+    // on both sides would resolve consistently, but a centre on a face shared by two sections is not worth the extra case.
+    constexpr double kFaceRelTol = 1.0e-6;  // as findSection (solver.cpp)
+    int claims = 0;
+    for (const auto& sec : I.wall.sections) {
+        const double tz = kFaceRelTol * (sec.z1 - sec.z0);
+        if (sec.z1 > sec.z0 && centreLocal.z >= sec.z0 - tz && centreLocal.z <= sec.z1 + tz) ++claims;
+    }
+    if (claims != 1) return false;
+    const double rho = std::hypot(centreLocal.x, centreLocal.y);
+    return rho + radius <= I.wall.sections[static_cast<std::size_t>(s)].R;
+}
+
+// Graf addition theorem (MODEL §10). For an axis-normal disc of radius a centred at radial offset rho_c inside section s,
+//   (1/(pi a^2)) ∫ J0(kappa |x|) dA = J0(kappa rho_c) · 2 J1(kappa a)/(kappa a),   kappa = alpha_m / R_s,
+// so the disc average of the mode psi_m = J0(kappa r)/J0(alpha_m) is psi_m(rho_c) · F_m with F_m = 2 J1(x_m)/x_m and
+// x_m = alpha_m a / R_s. The axial derivative and the pattern combination are linear in psi_m, so one evaluation at the
+// centre per anchor, times F_m, reproduces the disc average. The closed form is exact. The 12 × 16 product rule matches it to
+// round-off on the axis and to about 1.4e-10 for a 9 mm disc at offsets of 36 and 90 mm; off the axis it under-resolves large discs
+// (MODEL §10 table; test_disc_closed_form.cpp).
+FrontPath::InteriorAnchors FrontPath::interiorDiscAnchors(const Vec3& centreLocal, double radius, const Vec3& axisLocal,
+                                                          double alpha) const {
+    if (!discClosedFormApplies(centreLocal, radius, axisLocal))
+        throw std::invalid_argument("interiorDiscAnchors: the capsule disc must be axis-normal and inside one section (MODEL 10)");
+    const Impl& I = *impl_;
+    InteriorAnchors A;
+    A.M = static_cast<std::size_t>(I.M);
+    A.numAnchors = static_cast<std::size_t>(I.anchorMax) + 1;
+    if (A.M == 0) return A;
+    const std::size_t M = A.M, NA = A.numAnchors;
+    const std::size_t si = static_cast<std::size_t>(sectionIndexOf(I, centreLocal));
+    const auto& sec = I.wall.sections[si];
+    const std::size_t Ns = static_cast<std::size_t>(I.secN[si]);
+
+    // Disc factor F_m = 2 J1(x_m)/x_m, x_m = α_m a / R_s (Graf, MODEL §10), of each duct mode of this section. It is indexed
+    // by duct mode, as the modal sums in evaluateInterior are; the anchors' radiator index is a different axis. The α = 0 mode
+    // (plane wave) has F = 1.
+    std::vector<double> disc(Ns, 1.0);
+    for (std::size_t m = 0; m < Ns; ++m) {
+        const double x = I.alpha[m] * radius / sec.R;
+        if (x > 0.0) {
+            double j0 = 0.0, j1 = 0.0;
+            detail::besselJ0J1(x, j0, j1);
+            disc[m] = 2.0 * j1 / x;
+        }
+    }
+
+    A.c.assign(NA * M, cplx{});
+    std::vector<unsigned char> keep(I.wall.sections.size(), 0);
+    keep[si] = 1;  // evaluateInterior reads only the section that holds the centre
+    std::vector<unsigned char> found(NA, 0);
+    auto solveAnchor = [&](int ji) {
+        const std::size_t j = static_cast<std::size_t>(ji);
+        const double omega = j == 0 ? kTwoPi * kLowFrequencyHz : kTwoPi * I.anchorHz * static_cast<double>(j);
+        BinSolution st;
+        std::vector<cplx> pr, gr;
+        solveAtOmega(I, omega, st, &keep, false);
+        if (!evaluateInterior(I, omega, st, centreLocal, axisLocal, pr, gr, &disc)) return;
+        found[j] = 1;
+        for (std::size_t m = 0; m < M; ++m) A.c[j * M + m] = alpha * pr[m] + (1.0 - alpha) * gr[m];
+    };
+    if (I.opt.parallelFor) {
+        I.opt.parallelFor(static_cast<int>(NA), solveAnchor);
+    } else {
+        for (std::size_t j = 0; j < NA; ++j) solveAnchor(static_cast<int>(j));
+    }
+    for (const unsigned char f : found)
+        if (!f) throw std::logic_error("interiorDiscAnchors: the centre of a qualifying disc left the waveguide");
+    return A;  // every point is inside, so `outside` stays empty
+}
+
 void FrontPath::interiorMicOperator(const InteriorAnchors& A, std::vector<cplx>& op) const {
     const Impl& I = *impl_;
     const std::size_t M = static_cast<std::size_t>(I.M);
