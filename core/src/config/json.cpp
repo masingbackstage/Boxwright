@@ -36,6 +36,11 @@ using nlohmann::json;
 template <typename E, std::size_t N>
 using NameTable = std::array<std::pair<E, std::string_view>, N>;
 
+constexpr NameTable<PanelBoundary, 2> kPanelBoundaryNames{{
+    {PanelBoundary::SimplySupported, "simply-supported"},
+    {PanelBoundary::Clamped, "clamped"},
+}};
+
 constexpr NameTable<BackType, 3> kBackTypeNames{{
     {BackType::Closed, "closed"},
     {BackType::Open, "open"},
@@ -360,6 +365,7 @@ void readCabinet(const ObjectReader& o, Cabinet& c) {
     o.number("grilleSurfaceMass", c.grilleSurfaceMass);
     o.number("grilleOffset", c.grilleOffset);
     o.choice("backType", kBackTypeNames, c.backType);
+    o.choice("panelBoundary", kPanelBoundaryNames, c.panelBoundary);
     o.number("openingWidth", c.openingWidth);
     o.number("openingHeight", c.openingHeight);
     o.number("openingCenterY", c.openingCenterY);
@@ -549,6 +555,7 @@ json cabinetJson(const Cabinet& c) {
     j["grilleSurfaceMass"] = c.grilleSurfaceMass;
     j["grilleOffset"] = c.grilleOffset;
     j["backType"] = enumToName(kBackTypeNames, c.backType);
+    j["panelBoundary"] = enumToName(kPanelBoundaryNames, c.panelBoundary);
     j["openingWidth"] = c.openingWidth;
     j["openingHeight"] = c.openingHeight;
     j["openingCenterY"] = c.openingCenterY;

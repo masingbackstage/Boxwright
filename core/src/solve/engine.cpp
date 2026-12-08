@@ -24,6 +24,8 @@
 #include "boxwright/math/grid.hpp"
 #include "boxwright/math/linalg.hpp"
 #include "boxwright/mic/mic.hpp"
+#include "boxwright/panel/coupling.hpp"
+#include "boxwright/panel/radiation.hpp"
 #include "boxwright/physics/air.hpp"
 #include "boxwright/physics/constants.hpp"
 #include "boxwright/radiation/diffraction.hpp"
@@ -246,6 +248,19 @@ struct CacheSlot {
     std::shared_ptr<T> value;
 };
 
+// Wall name for the diagnostics (MODEL §9.0).
+const char* wallName(panel::WallId w) {
+    switch (w) {
+    case panel::WallId::Baffle: return "baffle";
+    case panel::WallId::Back: return "back";
+    case panel::WallId::Left: return "left";
+    case panel::WallId::Right: return "right";
+    case panel::WallId::Bottom: return "bottom";
+    case panel::WallId::Top: return "top";
+    }
+    return "wall";
+}
+
 } // namespace
 
 struct IrEngine::Impl {
@@ -262,6 +277,10 @@ struct IrEngine::Impl {
         std::vector<std::string> warnings;  // re-emitted on every hit, once per generate
     };
     GridCache<Radiation> rad;  // L3 × grid
+    // Panel layers (MODEL §9.6): the wall geometry on the grid (plate modes, S, I, Z_a, G_n) and the mode transfers per
+    // microphone pose and grid. Each entry is a pure function of its key (§11.5).
+    GridCache<panel::PanelCoupling> panelCoupling;
+    GridCache<panel::PanelTransfer> panelTransfer;
     // L3 interior anchor solves (grid-independent), keyed by exactly their inputs: the front path (L1 key and the
     // driver's mounting) and the capsule points in that driver's local frame. A cabinet edit that moves the driver and
     // the mic together (width, layout spacing) therefore hits. Bounded: entries are pure functions of their keys, so
@@ -388,6 +407,12 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
     synth::SynthResult sres;
     double bulkDelay = 0;
     std::vector<cplx> Zin;  // amp load per bin (diagnostics)
+    // Panels (MODEL §9): enablePanels, cleared when the wall geometry is rejected (the walls are then rigid for this call).
+    bool panelsOn = cfg.model.enablePanels;
+    bool micBehindWarned = false;                   // one warning per call for the microphone placement
+    std::shared_ptr<panel::PanelCoupling> pcFinal;  // the coupling of the final grid (diagnostics)
+    std::vector<cplx> dZAll;                        // ΔZ of every bin of the current grid, N×N each (diagnostics)
+    double panelWallSum = 0.0, panelDrvSum = 0.0;   // Σ P_wall and Σ P_drv over the bins of the current grid (MODEL §9.5)
 
     int singularBins = 0;
     for (;;) {
@@ -435,6 +460,20 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         }
         const auto& fronts = *impl_->fronts.value;
         stage("waveguide (L1)");
+        // Microphone pose in the cabinet frame (MODEL §10). The reference plane comes from the front path of the reference
+        // speaker, so it needs L1. The driver radiation (L3) and the panel transfers (L2b) both take the pose from here.
+        const auto micPoseNow = [&]() {
+            const int si = std::clamp(cfg.mic.speakerIndex, 0, Nd - 1);
+            const auto& g0 = fronts[si]->geometry();
+            double refZ = 0.0;
+            switch (cfg.mic.reference) {
+            case MicReference::DustCap: refZ = modes.dustCapApexZ - g0.baffleFrontZ; break;
+            case MicReference::ConeRim: refZ = g0.apertureZ - g0.baffleFrontZ; break;
+            case MicReference::BafflePlane: refZ = 0.0; break;
+            }
+            const Vec3 dc{cfg.cabinet.drivers[si].x, cfg.cabinet.drivers[si].y, 0.0};
+            return mic::computePose(cfg.mic, dc, refZ);
+        };
 
         std::shared_ptr<Impl::Radiation> radHit;
         std::shared_ptr<std::vector<std::shared_ptr<ModalReduction>>> redHit;
@@ -450,17 +489,8 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 auto radAll = std::make_shared<Impl::Radiation>();
                 radAll->drivers.resize(Nd);
                 auto* radv = &radAll->drivers;
-                const int si = std::clamp(cfg.mic.speakerIndex, 0, Nd - 1);
-                const auto& g0 = fronts[si]->geometry();
-                // Reference plane (MODEL §10): local z → cabinet z is z_cab = z_local − baffleFrontZ.
-                double refZ = 0.0;
-                switch (cfg.mic.reference) {
-                case MicReference::DustCap: refZ = modes.dustCapApexZ - g0.baffleFrontZ; break;
-                case MicReference::ConeRim: refZ = g0.apertureZ - g0.baffleFrontZ; break;
-                case MicReference::BafflePlane: refZ = 0.0; break;
-                }
-                const Vec3 dc{cfg.cabinet.drivers[si].x, cfg.cabinet.drivers[si].y, 0.0};
-                const mic::Pose pose = mic::computePose(cfg.mic, dc, refZ);
+                // Reference plane (MODEL §10): local z → cabinet z is z_cab = z_local − baffleFrontZ (micPoseNow).
+                const mic::Pose pose = micPoseNow();
                 const auto quad = mic::diaphragmQuadrature(pose, cfg.mic.model.capsuleRadius);
                 const double alpha = cfg.mic.model.pattern;
 
@@ -643,9 +673,72 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         std::vector<cplx> Zac(Nd * Nd), Mmat, Zdrv(Nd * Nd), tmp;
         std::vector<cplx> alphaV(Nd), alphaPV(Nd), bV(Nd), cV(Nd);
         std::vector<cplx> Q(Nd), Prs(Nd), Urear(Nd), Upatch, Ze(Nd);
+        // Panel scratch for this grid (MODEL §9.2, §9.5); used only with panels on.
+        panel::BinSolution bs;
+        std::vector<cplx> Zcorr, Umouth, xi;
+        const std::size_t Ndz = static_cast<std::size_t>(Nd);
+        const std::size_t NdSq = Ndz * Ndz;
+        if (panelsOn) dZAll.assign(K * NdSq, cplx{});
+        panelWallSum = 0.0;
+        panelDrvSum = 0.0;
 
-        // Rear impedance on this grid (depends on the cavity layer and the grid only).
-        {
+        // ---------------- L2b: panels (MODEL §9.2, §9.6) ----------------
+        // The geometry layer (plate modes, S, I, Z_a and G_n on this grid) is keyed by the cavity layer's key, which holds
+        // every cabinet, mounting, speaker, environment and model field that the walls and the cavity read, and the rate.
+        // The per-bin solve is not cached. A rejected wall geometry (a cutout that does not fit the baffle, for instance)
+        // leaves the walls rigid, as without panels, and is reported.
+        std::shared_ptr<panel::PanelCoupling> pcHit;
+        std::shared_ptr<panel::PanelTransfer> ptHit;
+        bool panelField = false;  // the panel radiates to the microphone on this grid (MODEL §9.4)
+        if (panelsOn) {
+            try {
+                pcHit = impl_->panelCoupling.find(cavKey, nfft);
+                if (!pcHit) {
+                    pcHit = std::make_shared<panel::PanelCoupling>(cfg, cav, air, grid);
+                    impl_->panelCoupling.put(cavKey, nfft, pcHit);
+                }
+            } catch (const std::invalid_argument& e) {
+                panelsOn = false;
+                result.diag.warnings.push_back(std::string("panels: wall geometry rejected (") + e.what() +
+                                               "); the walls are rigid");
+            }
+        }
+        if (panelsOn) {
+            pcFinal = pcHit;
+            // The exterior radiation of §9.4 applies in front of the baffle plane. A microphone behind it lies inside the
+            // cabinet: the walls still load the cavity, the panel field is left out, and that is reported.
+            const mic::Pose pose = micPoseNow();
+            if (pose.position.z > 0.0) {
+                const auto quad = mic::diaphragmQuadrature(pose, cfg.mic.model.capsuleRadius);
+                panel::MicPose mp;
+                mp.alpha = cfg.mic.model.pattern;
+                std::vector<double> key;  // the transfers are a function of the coupling (cavKey) and of these numbers
+                for (const auto& qp : quad) {
+                    mp.points.push_back(radiation::FieldPoint{qp.position, pose.axis});
+                    mp.weights.push_back(qp.weight);
+                    key.insert(key.end(), {qp.position.x, qp.position.y, qp.position.z, pose.axis.x, pose.axis.y, pose.axis.z,
+                                           qp.weight});
+                }
+                key.push_back(mp.alpha);
+                const uint64_t tBase = hashDoubles(key, cavKey);
+                ptHit = impl_->panelTransfer.find(tBase, nfft);
+                if (!ptHit) {
+                    ptHit = std::make_shared<panel::PanelTransfer>(panel::computePanelTransfer(*pcHit, cfg, mp, air));
+                    impl_->panelTransfer.put(tBase, nfft, ptHit);
+                }
+                panelField = true;
+            } else if (!micBehindWarned) {
+                micBehindWarned = true;
+                result.diag.warnings.push_back("panels: the microphone is behind the baffle plane (z = " +
+                                               std::to_string(pose.position.z * 1e3) +
+                                               " mm); the panel field of MODEL §9.4 is not evaluated");
+            }
+        }
+        stage("panels (L2b)");
+
+        // Rear impedance on this grid (depends on the cavity layer and the grid only). With panels it is formed per bin with
+        // the mouth correction (below), so the uncorrected grid is not built.
+        if (!panelsOn) {
             const uint64_t base = hashDoubles({fs}, cavKey);
             rearHit = impl_->rearZ.find(base, nfft);
             if (!rearHit) {
@@ -686,13 +779,16 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 rearHit = v;
             }
         }
-        const std::vector<cplx>& rearZ = *rearHit;
+        const std::vector<cplx>* rearZp = rearHit.get();  // null with panels: the mouth correction is formed per bin below
         stage("cavity on grid (L2)");
 
         // A bin whose linear systems are singular or non-finite is left at H = 0 and counted (MODEL §6;
         // no exceptions in the per-frequency loop). It only happens for degenerate inputs.
         int badBins = 0;
         for (std::size_t k = 1; k < K; ++k) {
+            // With panels the bin loop is long (MODEL §9.6): a cancellation point every 64 bins. Nothing cached changes here.
+            if (panelsOn && (k & 63u) == 0 && impl_->cancel && impl_->cancel->load(std::memory_order_relaxed))
+                throw GenerationCancelled();
             const double w = grid.omega(k);
             const double f = grid.frequency(k);
             const double kw = w / air.c;
@@ -714,8 +810,17 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 continue;
             }
 
-            // Acoustic coupling matrix Z^ac = Z^fm + Z^rear (MODEL §6.1–6.2).
-            const cplx* Zrear = rearZ.data() + k * Nd * Nd;
+            // Acoustic coupling matrix Z^ac = Z^fm + Z^rear (MODEL §6.1–6.2). With panels the rear impedance of this bin carries
+            // the wall mouth correction ΔZ (MODEL §9.2), added before the duct.
+            const cplx* Zrear = nullptr;
+            if (panelsOn) {
+                pcHit->solveBin(static_cast<int>(k), bs);
+                cav.rearImpedanceWithMouthCorrection(w, bs.dZ, Zcorr);
+                std::copy(bs.dZ.begin(), bs.dZ.end(), dZAll.begin() + static_cast<std::ptrdiff_t>(k * NdSq));
+                Zrear = Zcorr.data();
+            } else {
+                Zrear = rearZp->data() + k * Nd * Nd;
+            }
             for (int i = 0; i < Nd; ++i)
                 for (int j = 0; j < Nd; ++j) {
                     cplx z = Zrear[i * Nd + j];
@@ -763,6 +868,22 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 Prs[i] = s;  // net pressure opposing forward motion
             }
 
+            // Panel wall velocities (MODEL §9.2): the mouth volume velocities U of the duct, then ξ = X U. Their radiated power
+            // and the driver front power give this bin's terms of the panel share (MODEL §9.5).
+            if (panelsOn) {
+                cav.mouthVolumeVelocities(w, bs.dZ, Q, Umouth);
+                const std::size_t Mp = static_cast<std::size_t>(pcHit->numCoupledModes());
+                xi.assign(Mp, cplx{});
+                for (std::size_t m = 0; m < Mp; ++m)
+                    for (std::size_t j = 0; j < Ndz; ++j) xi[m] += bs.X[m * Ndz + j] * Umouth[j];
+                const std::vector<double> Pw = panel::wallRadiatedPower(*pcHit, static_cast<int>(k), xi);
+                for (const double p : Pw) panelWallSum += p;
+                for (int i = 0; i < Nd; ++i) {
+                    const cplx zPist = radiation::baffledPistonImpedance(w / air.c, fronts[i]->geometry().apertureRadius, air);
+                    panelDrvSum += 0.5 * zPist.real() * std::norm(Q[i]);
+                }
+            }
+
             // Field at the microphone.
             cplx h{};
             for (int i = 0; i < Nd; ++i) {
@@ -790,10 +911,14 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     h += uAp0 * (kPi * ra * ra) * dr.diffractionMic[k];
                 }
             }
+            // Grille transmission at this bin (MODEL §8.6), 1 without a grille. It multiplies the driver field here and the
+            // baffle paths of the panels below, and nothing else.
+            cplx grilleT{1.0, 0.0};
             if (cfg.cabinet.grilleCloth) {
                 // MODEL §8.6: limp porous sheet, normal incidence, applied to the front field only.
                 const cplx Zg = 1.0 / (1.0 / cfg.cabinet.grilleFlowResistance + 1.0 / (kJ * w * cfg.cabinet.grilleSurfaceMass));
-                h *= 1.0 / (1.0 + Zg / (2.0 * air.rhoC()));
+                grilleT = 1.0 / (1.0 + Zg / (2.0 * air.rhoC()));
+                h *= grilleT;
             }
             if (openBack) {
                 for (int i = 0; i < Nd; ++i) Urear[i] = -Q[i];
@@ -811,6 +936,8 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                     for (int i = 0; i < Nd; ++i) hr += wStat * rear.openingFraction * Urear[i] * rear.fallbackMic[i][k];
                 h += hr;
             }
+            // Panel field (MODEL §9.4): Σ_k jω ξ_k T_k, the grille on the baffle paths only; the same microphone response.
+            if (panelField) h += panel::panelPressureAtBin(*ptHit, static_cast<int>(k), w, xi, grilleT);
             H[k] = h * mic::capsuleResponse(cfg.mic.model, f);
         }
         H[0] = cplx{};
@@ -841,6 +968,20 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
     if (singularBins > 0)
         d.warnings.push_back(std::to_string(singularBins) + " frequency bins had a singular coupled system and were set to zero");
     d.frontCavityHz = impl_->fronts.value->empty() ? 0.0 : (*impl_->fronts.value)[0]->frontCavityResonanceHz();
+    // Panels (MODEL §9.5): the panel share of the radiated power over the bins of the final grid, and the three lowest
+    // uncoupled plate frequencies of each wall.
+    d.panelsActive = panelsOn;
+    if (panelsOn) {
+        const double total = panelWallSum + panelDrvSum;
+        d.panelFraction = total > 0.0 ? panelWallSum / total : 0.0;
+        for (std::size_t wi = 0; wi < pcFinal->plates().size(); ++wi) {
+            const panel::PlateModes& pm = pcFinal->plates()[wi];
+            Diagnostics::PlateSummary ps;
+            ps.wall = wallName(pcFinal->walls()[wi].wall);
+            for (int m = 0; m < std::min(3, pm.numModes()); ++m) ps.lowestHz.push_back(pm.frequency(m));
+            d.plates.push_back(std::move(ps));
+        }
+    }
 
     // Log-spaced curves (≈ 1/24 octave) sampled from the bins.
     {
@@ -866,7 +1007,15 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             const double w = grid.omega(k);
             const double kw = w / air.c;
             std::vector<cplx> Zr, Zf;
-            cav.rearImpedance(w, Zr);
+            if (panelsOn) {
+                // The same mouth correction as the coupled solve of this bin (MODEL §9.2).
+                const std::size_t NdSq = static_cast<std::size_t>(Nd) * static_cast<std::size_t>(Nd);
+                const auto first = dZAll.begin() + static_cast<std::ptrdiff_t>(k * NdSq);
+                const std::vector<cplx> dZk(first, first + static_cast<std::ptrdiff_t>(NdSq));
+                cav.rearImpedanceWithMouthCorrection(w, dZk, Zr);
+            } else {
+                cav.rearImpedance(w, Zr);
+            }
             front0.frontLoad(k, Zf);
             cplx zac = Zr[0];
             for (int j = 1; j < Nd; ++j) {

@@ -99,6 +99,9 @@ struct DriverPlacement {
     std::optional<Mounting> mountingOverride; // advanced per-driver override
 };
 
+// Plate edge condition of the six walls (MODEL §9.1). Real joints lie between the two (§15).
+enum class PanelBoundary { SimplySupported, Clamped };
+
 struct Cabinet {
     Layout layout = Layout::L1x12;
     double width = 0.51, height = 0.46, depth = 0.27;  // external, m
@@ -124,6 +127,7 @@ struct Cabinet {
     double bracingVolume = 0.0;       // m³
 
     double slantAngleDeg = 0.0;       // phase 4 (slant 4x12)
+    PanelBoundary panelBoundary = PanelBoundary::SimplySupported;  // phase 4 panels (MODEL §9.1), used only with enablePanels
     std::vector<DriverPlacement> drivers;  // filled from layout unless layout == Custom
 };
 

@@ -41,6 +41,23 @@ struct CavityOptions {
     double sampleRateHz = 48000.0;   // IR sample rate; the continuum integrates to Ω_max = 2π·sampleRateHz (MODEL §5.4)
 };
 
+// Panel coupling data (MODEL §9.2, additive). The closed-box modes that couple to the walls: n = 0 first, then the
+// retained modes of §5.2 in order of frequency. Weights, decay and Λ_n are the cavity's own, so the coupling is
+// consistent with rearImpedance().
+struct CouplingMode {
+    int nx = 0, ny = 0, nz = 0;
+    double frequency = 0;         // Hz (rigid-wall); 0 for n = 0
+    double decay = 0;             // δ_n, 1/s (§5.3)
+    double weight = 1.0;          // w_n = 1 − r(f_n) (§5.4)
+    double lambda = 1.0;          // Λ_n (§5.2)
+    std::vector<double> psiBar;   // Ψ̄_nj: mean over the rear face of driver j (§5.2), j = 0..N−1
+};
+struct CouplingData {
+    InternalGeometry geometry;    // Lx, Ly, Lz, Vbox (§5.1, §5.3)
+    int numDrivers = 0;
+    std::vector<CouplingMode> modes;
+};
+
 class CavityModel {
 public:
     CavityModel(const CabinetConfig& c, const Air& air, const CavityOptions& opt);
@@ -69,6 +86,20 @@ public:
 
     // For the UI and test 2: rigid-wall analytic mode frequency list (Hz), lowest n.
     std::vector<ModeInfo> lowestModes(int n) const;
+
+    // Panel coupling (MODEL §9.2, additive). couplingData(f) holds the modes with f_n ≤ fMaxHz (n = 0 always).
+    CouplingData couplingData(double fMaxHz) const;
+    // Modal Green's functions G_n(ω) of §9.2 for that same set, in the same order. G_0 uses the complex V_eff of §5.3;
+    // G_n = (ρc²/V_box)·w_n/Λ_n with w_n = jω·w_mode/(ω_n² − ω² + 2jδ_nω) (MODEL §5.2–§5.4).
+    void modalGreen(double omega, double fMaxHz, std::vector<cplx>& G) const;
+    // Rear impedance with the wall mouth correction ΔZ (N×N row-major; empty means none) added at the mouth: after the
+    // continuum, before the duct two-port and the opening blend (MODEL §9.2). With ΔZ empty or zero the result is
+    // exactly rearImpedance(). Throws std::invalid_argument if ΔZ is non-empty and not N×N.
+    void rearImpedanceWithMouthCorrection(double omega, const std::vector<cplx>& dZ, std::vector<cplx>& Z) const;
+    // Mouth volume velocities U (N) driven by the cone back volume velocities Q (N): U = (C_d Z_mouth + D_d)⁻¹(−Q) with
+    // the duct coefficients of §4.3 and Z_mouth as above (MODEL §9.2). Rear-loaded drivers give U = −Q.
+    void mouthVolumeVelocities(double omega, const std::vector<cplx>& dZ, const std::vector<cplx>& Q,
+                               std::vector<cplx>& U) const;
 
     struct Impl;
     ~CavityModel();

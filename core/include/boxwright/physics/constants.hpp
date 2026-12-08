@@ -100,4 +100,15 @@ inline constexpr double kIecBaffleThickness = 0.018;      // m
 // Sound pressure level reference, 20 µPa (the standard SPL reference; a definition, not a measured value).
 inline constexpr double kReferencePressurePa = 20.0e-6;  // Pa
 
+// Panels (phase 4, MODEL §9). Numerical choices are documented where they are used; physical values cite sources.
+// Coupling truncation: plate and cavity modes above f_c do not couple to the walls (MODEL §9.2, §9.7).
+inline constexpr double kPanelCouplingMaxHz = 2000.0;     // Hz, f_c
+// Ritz basis: N_b beam functions per direction, so N_b² plate modes per wall before the f_c cut (MODEL §9.1).
+inline constexpr int kPanelBasisCount = 6;                // –
+// Gauss–Legendre points for the one-dimensional Gram integrals of the Ritz matrices (MODEL §9.1). Exact for the
+// simply supported basis, and better than 1e-9 relative for the clamped beam functions at N_b = 6.
+inline constexpr int kPanelGaussPoints = 32;              // –
+// Clamped–clamped beam eigenvalues β_p·a, p = 1..6, for X(u) of MODEL §9.1 (Blevins 1979; Leissa 1969, NASA SP-160).
+inline constexpr double kClampedBeamRoots[6] = {4.730041, 7.853205, 10.995608, 14.137168, 17.278760, 20.420352};  // –
+
 } // namespace bw::constants

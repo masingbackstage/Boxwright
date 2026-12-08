@@ -39,6 +39,14 @@ struct Diagnostics {
     // Wall time per stage, summed over the FFT-doubling iterations (cached stages cost ~0). Additive field.
     struct StageTime { std::string stage; double ms; };
     std::vector<StageTime> stageMs;
+    // Panels (MODEL §9.5, additive). panelsActive is false when enablePanels is off or the wall geometry was rejected.
+    struct PlateSummary {
+        std::string wall;                // "baffle", "back", "left", "right", "bottom" or "top"
+        std::vector<double> lowestHz;    // the three lowest uncoupled plate frequencies of that wall, ascending
+    };
+    bool panelsActive = false;
+    double panelFraction = 0.0;          // f_pan: the panel-radiated share of the power, summed over the bins (MODEL §9.5)
+    std::vector<PlateSummary> plates;    // one entry per wall of the coupled set
     std::vector<std::string> warnings;
 };
 
