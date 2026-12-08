@@ -1,7 +1,8 @@
 // Rayleigh integral from a planar circular aperture, evaluated as delay histograms (MODEL.md §8.1, §8.2).
 //
 // Geometry: the aperture lies in the plane z = centre.z and radiates into z > centre.z (rigid baffle). The
-// field point is at height d = x_z − centre.z above it and lateral offset ρ0 from the centre.
+// field point is at height d = x_z − centre.z above it and lateral offset ρ0 from the centre. On the plane outside
+// the disc (d = 0, ρ0 > a) the same integral is the limit d → 0+ (MODEL §8.1); the rings are capped at the rim there.
 //
 //   p(x)  = (jωρ/2π) Σ_patches (dS u / R) e^{−jkR}
 //   g     = (1/jk) m̂·∇p = −(jωρ/2π) Σ (dS u (m̂·R⃗)/R²) e^{−jkR} − (ρc/2π) Σ (dS u (m̂·R⃗)/R³) e^{−jkR}
@@ -29,20 +30,29 @@ namespace {
 
 // Annulus edges from the centre outwards. Each annulus is at most min(h_max, R_min/4) wide, where R_min is taken
 // over the widest candidate annulus [r0, r0 + h_max] so the bound holds for every annulus actually produced.
-// If that yields fewer than minRings annuli, each is split into equal parts.
+// If that yields fewer than minRings annuli, each is split into equal parts. On the plane outside the disc (d = 0) the
+// rings are graded by the radial distance to ρ0 instead, (ρ0 − r0)/4 (MODEL §8.1); see the loop below.
+constexpr std::size_t kMaxAnnuli = 200000;  // a point this close to the plane would need more rings than this
+
 std::vector<double> radialEdges(double a, double rho0, double d, double hMax, int minRings) {
+    const auto gapTo = [rho0](double lo, double hi) -> double {  // radial distance from ρ0 to [lo, hi]
+        if (rho0 < lo) return lo - rho0;
+        if (rho0 > hi) return rho0 - hi;
+        return 0.0;
+    };
     std::vector<double> edges{0.0};
     while (edges.back() < a) {
         const double r0 = edges.back();
-        double gap = 0.0;  // distance in the radial coordinate from ρ0 to the candidate annulus
-        if (rho0 < r0) {
-            gap = r0 - rho0;
-        } else if (rho0 > r0 + hMax) {
-            gap = rho0 - (r0 + hMax);
-        }
+        // On the plane (d = 0) the candidate's gap can shrink to zero without reaching it, so the rings are graded by the
+        // radial distance to ρ0 instead: ρ0 − r0 > 0 there, since ρ0 > a ≥ r0 (on-disc points are refused earlier).
+        // Grading by ρ0 − r0 reaches the rim in a number of rings that grows only logarithmically with ρ0 − a.
+        const double gap = gapTo(r0, r0 + hMax);
         const double rMin = std::sqrt(d * d + gap * gap);
-        const double width = std::min(hMax, rMin / 4.0);
+        const double width = d > 0.0 ? std::min(hMax, rMin / 4.0) : std::min(hMax, (rho0 - r0) / 4.0);
+        if (!(width > 0.0)) throw std::invalid_argument("radiation: field point lies on the aperture disc");
         edges.push_back(a - r0 <= width ? a : r0 + width);
+        if (edges.size() > kMaxAnnuli)
+            throw std::invalid_argument("radiation: field point is too close to the aperture plane for the quadrature");
     }
     const int m = static_cast<int>(edges.size()) - 1;
     if (m < minRings) {
@@ -78,16 +88,26 @@ void checkInputs(const PlanarAperture& ap, const RayleighOptions& opt, const cha
         throw std::invalid_argument(std::string(who) + ": maxPatchPathError > 0 and minRings >= 1 are required");
 }
 
+// Plane tolerance (m): a field point this close to the plane of the disc counts as lying on it. Heights are built from
+// differences (a capsule placed at a baffle plane), so the plane is reached only up to rounding.
+constexpr double kPlaneTol = 1e-12;
+
 // Delay span [min, max] of the disc as seen from fp: nearest point at d (or the rim when fp is outside the disc's
-// shadow), farthest point on the rim opposite fp.
+// shadow), farthest point on the rim opposite fp. A point on the plane outside the disc is the limit d → 0+ of the field
+// in front: the rigid baffle carries no normal velocity there, so the field is continuous across it (MODEL §8.1).
+// A point behind the plane is shielded by the baffle and is refused; a point on the disc is the aperture itself, which
+// the waveguide solves (MODEL §4.2), and is refused here too.
 void delaySpan(const PlanarAperture& ap, const FieldPoint& fp, const Air& air, double& tMin, double& tMax,
                const char* who) {
     const double d = fp.position.z - ap.centre.z;
-    if (!(d > 0.0))
-        throw std::invalid_argument(std::string(who) + ": field point must lie in front of the aperture (z > centre.z)");
-    if (!(fp.axis.norm() > 0.0)) throw std::invalid_argument(std::string(who) + ": field-point axis must be nonzero");
     const double a = ap.radius;
     const double rho0 = std::hypot(fp.position.x - ap.centre.x, fp.position.y - ap.centre.y);
+    const bool onPlaneOutside = std::abs(d) <= kPlaneTol && rho0 > a;
+    if (!(d > kPlaneTol) && !onPlaneOutside)
+        throw std::invalid_argument(std::string(who) +
+                                    ": field point must lie in front of the aperture (z > centre.z), or on its plane "
+                                    "outside the disc");
+    if (!(fp.axis.norm() > 0.0)) throw std::invalid_argument(std::string(who) + ": field-point axis must be nonzero");
     const double rNear = rho0 <= a ? d : std::sqrt(d * d + (rho0 - a) * (rho0 - a));
     tMin = rNear / air.c;
     tMax = std::sqrt(d * d + (rho0 + a) * (rho0 + a)) / air.c;

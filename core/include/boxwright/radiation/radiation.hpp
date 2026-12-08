@@ -66,6 +66,9 @@ struct FieldPoint {
 // A planar circular aperture lying in the plane z = centre.z with outward normal +z, radiating into
 // the half-space z > centre.z as if in an infinite rigid baffle. Its normal velocity is
 // u_z(r) = Σ_m U_m · profile_m(r), r ∈ [0, radius]. Each profile is a dimensionless shape.
+// Field points on the plane outside the disc are allowed: there the integral is the limit d → 0+
+// (MODEL §8.1), which the cross path from one driver to another's mouth uses. Points on the disc
+// itself, or behind the plane, are refused.
 struct PlanarAperture {
     Vec3 centre;
     double radius = 0;
