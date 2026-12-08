@@ -14,7 +14,7 @@ inline constexpr int kConfigSchemaVersion = 1;
 enum class BackType { Closed, Open, HalfOpen };
 enum class Mounting { FrontLoaded, RearLoaded };
 enum class EdgeProfile { Square, Chamfer, Roundover };
-enum class Layout { L1x12, L2x12, L4x12, L4x12Oversized, Custom };
+enum class Layout { L1x12, L2x12, L4x12, L4x12Oversized, Custom, L4x12Slant };  // L4x12Slant: MODEL §5.6
 enum class WiringKind { Auto, Parallel, Series, SeriesParallel };
 enum class MicReference { DustCap, ConeRim, BafflePlane };
 enum class Normalization { None, Peak, Loudness };

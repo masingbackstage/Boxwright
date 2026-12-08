@@ -50,6 +50,7 @@ const char* layoutName(Layout l) {
         case Layout::L4x12: return "4x12";
         case Layout::L4x12Oversized: return "4x12 oversized";
         case Layout::Custom: return "custom";
+        case Layout::L4x12Slant: return "4x12 slant";
     }
     return "?";
 }
@@ -86,7 +87,11 @@ void checkRun(const std::string& label, const CabinetConfig& c) {
                 r.diag.nfftUsed, pk, r.diag.tailResidualDb, r.diag.warnings.size(), r.diag.generateMs);
     CHECK(allFinite(r.ir));
     CHECK(pk > kNonSilentPeak);
-    CHECK(!hasOmittedPath(r.diag.warnings));
+    // Slanted box with a tilt (MODEL §15 item 33): with the close mic in an upper driver's waveguide, the lower drivers' paths into
+    // that mouth are omitted with a warning by design. At θ = 0 the drivers are coplanar and nothing is omitted.
+    const bool expectOmission = c.cabinet.layout == Layout::L4x12Slant && c.cabinet.slantAngleDeg > 0.0;
+    if (expectOmission) CHECK(hasOmittedPath(r.diag.warnings));
+    else CHECK(!hasOmittedPath(r.diag.warnings));
 }
 
 } // namespace

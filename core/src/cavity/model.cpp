@@ -8,6 +8,7 @@
 #include "boxwright/cavity/cavity.hpp"
 #include "boxwright/cavity/detail.hpp"
 #include "impl.hpp"
+#include "prism.hpp"
 
 namespace bw::cavity {
 
@@ -88,6 +89,11 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
     Impl& s = *up;
     s.air = air;
     s.opt = opt;
+    // Slanted box (MODEL §5.6): closed back only (§5.6.7(i)); the opening patches of §5.5 are not built on the prism.
+    const bool slanted = c.cabinet.layout == Layout::L4x12Slant;
+    if (slanted && c.cabinet.backType != BackType::Closed)
+        throw std::invalid_argument("cavity: the slanted cabinet needs a closed back (MODEL §5.6.7(i))");
+    s.slanted = slanted;
     s.geo = internalGeometry(c);
     const Cabinet& cab = c.cabinet;
     const InternalGeometry& g = s.geo;
@@ -102,19 +108,42 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
     const int N = s.nDrv;
     if (N > 0 && !(c.speaker.Sd > 0.0)) throw std::invalid_argument("cavity: speaker Sd must be positive");
     s.drvA = N > 0 ? std::sqrt(c.speaker.Sd / kPi) : 0.0;
+    // Rear faces: on the plane z' = 0 for the rectangle; on their own planes of §5.6.3 for the slanted box.
+    std::vector<prism::RearFrame> frames;
     for (const DriverPlacement& d : cab.drivers) {
-        // Cabinet frame → internal frame: x' = x − t_w, y' = y − t_w (MODEL §5.1).
-        s.drvX.push_back(d.x - cab.wallThickness);
-        s.drvY.push_back(d.y - cab.wallThickness);
+        if (slanted) {
+            frames.push_back(prism::rearFrame(c, d));
+            s.drvX.push_back(frames.back().x);
+            s.drvY.push_back(frames.back().y);
+        } else {
+            // Cabinet frame → internal frame: x' = x − t_w, y' = y − t_w (MODEL §5.1).
+            s.drvX.push_back(d.x - cab.wallThickness);
+            s.drvY.push_back(d.y - cab.wallThickness);
+        }
         // Effective mounting: per-driver override, else the cabinet-wide setting (MODEL §4.3).
         const Mounting m = d.mountingOverride.value_or(c.mounting.mounting);
         s.frontLoaded.push_back(m == Mounting::FrontLoaded);
     }
     s.drvDist.assign(static_cast<std::size_t>(N) * N, 0.0);
     for (int i = 0; i < N; ++i)
-        for (int j = 0; j < N; ++j)
-            s.drvDist[static_cast<std::size_t>(i) * N + j] =
-                std::hypot(s.drvX[i] - s.drvX[j], s.drvY[i] - s.drvY[j]);
+        for (int j = 0; j < N; ++j) {
+            double& dij = s.drvDist[static_cast<std::size_t>(i) * N + j];
+            if (slanted) {  // 3-D distance between rear-face centres (MODEL §5.6.5)
+                const double dx = frames[i].x - frames[j].x, dy = frames[i].y - frames[j].y, dz = frames[i].z - frames[j].z;
+                dij = std::sqrt(dx * dx + dy * dy + dz * dz);
+            } else {
+                dij = std::hypot(s.drvX[i] - s.drvX[j], s.drvY[i] - s.drvY[j]);
+            }
+        }
+    if (slanted) {
+        // Each rear disk lies in Ω and inside the box in x (MODEL §5.6.3, §5.6.7(v)).
+        const SlantSection sec = slantSection(c);
+        for (const prism::RearFrame& f : frames) {
+            const bool inX = f.x - s.drvA >= -1e-12 && f.x + s.drvA <= g.Lx + 1e-12;
+            if (!inX || !rearDiskInsideSection(sec, f.y, f.z, f.ty, f.tz, s.drvA))
+                throw std::invalid_argument("cavity: a driver's rear disk is not inside the slanted cross-section (MODEL §5.6.7(v))");
+        }
+    }
     s.ductLength = cab.baffleThickness;
     s.ductRadius = c.mounting.cutoutRadius;
     const bool anyFront = std::any_of(s.frontLoaded.begin(), s.frontLoaded.end(), [](bool b) { return b; });
@@ -182,17 +211,28 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
     // over. The same for every back type: openings are ports of the same network (§5.5), not a separate model.
     s.hasContinuum = opt.enableModes;
     const double fTrunc = std::sqrt(2.0) * s.fSwitch;
+    // Slanted box (MODEL §5.6.2): the cross-section modes below κ_max = 2πf_1/c. The same mesh gives the rear-face quadrature.
+    prism::CrossModes cross;
+    if (slanted) cross = prism::buildCrossModes(c, c0, fTrunc, opt.enableModes);
     std::vector<ModeIndex> cand;
-    if (opt.enableModes) cand = enumerateModes(g.Lx, g.Ly, g.Lz, c0, fTrunc);
-    else cand.push_back(ModeIndex{});  // (0,0,0) only: lumped compliance (test 1a)
+    if (opt.enableModes) {
+        cand = slanted ? prism::enumeratePrismModes(cross, g.Lx, c0, fTrunc) : enumerateModes(g.Lx, g.Ly, g.Lz, c0, fTrunc);
+    } else {
+        ModeIndex zero;  // (0,0,0) only: lumped compliance (test 1a)
+        zero.crossMode = slanted ? 0 : -1;
+        cand.push_back(zero);
+    }
     const std::size_t keep = static_cast<std::size_t>(std::max(1, opt.maxModes));
     if (cand.size() > keep) cand.resize(keep);  // keep the lowest
     const int M = static_cast<int>(cand.size());
     s.nModes1 = M - 1;
     s.modeInfo.reserve(cand.size());
     for (const ModeIndex& m : cand) {
-        s.modeInfo.push_back(ModeInfo{m.nx, m.ny, m.nz, m.frequency,
-                                      s.decay(m.nx, m.ny, m.nz, m.frequency)});
+        const double dec = slanted
+            ? s.decayPrism(m.nx, cross.boundary[static_cast<std::size_t>(m.crossMode)], m.nx == 0 && m.crossMode == 0,
+                           m.frequency)
+            : s.decay(m.nx, m.ny, m.nz, m.frequency);
+        s.modeInfo.push_back(ModeInfo{m.nx, m.ny, m.nz, m.frequency, dec, m.crossMode});
         s.omegaN.push_back(kTwoPi * m.frequency);
         s.lambdaN.push_back(normOf(m.nx, m.ny, m.nz));
         s.modeWeight.push_back(1.0 - s.crossoverWeight(m.frequency));
@@ -203,10 +243,12 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
         s.modeWt.push_back(s.modeWeight[n]);
     }
 
-    // Disk quadrature sized to the largest in-plane wavenumber times the disk radius (MODEL §5.2 item 3).
+    // Disk quadrature sized to the largest in-plane wavenumber times the disk radius (MODEL §5.2 item 3). For the slanted box
+    // the in-plane wavenumber is (n_x π/L_x, κ_m) (§5.6.2).
     double kMaxA = 0.0;
     for (const ModeInfo& m : s.modeInfo) {
-        const double kx = m.nx * kPi / g.Lx, ky = m.ny * kPi / g.Ly;
+        const double kx = m.nx * kPi / g.Lx;
+        const double ky = slanted ? cross.kappa[static_cast<std::size_t>(m.crossMode)] : m.ny * kPi / g.Ly;
         kMaxA = std::max(kMaxA, std::hypot(kx, ky) * s.drvA);
     }
     const int nr = detail::diskRadialNodes(kMaxA);
@@ -215,17 +257,34 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
     // Mode shapes at every port: drivers (disk means at z' = 0), patches (exact means at z' = L_z).
     const int NP = s.nPort;
     std::vector<double> psi(static_cast<std::size_t>(M) * NP, 0.0);
-    for (int n = 0; n < M; ++n) {
-        const ModeInfo& m = s.modeInfo[n];
-        for (int i = 0; i < N; ++i)
-            psi[static_cast<std::size_t>(n) * NP + i] =
-                detail::diskMeanCosineMode(m.nx, m.ny, g.Lx, g.Ly, s.drvX[i], s.drvY[i], s.drvA, nr, nt);
-        const double zSign = (m.nz % 2 == 0) ? 1.0 : -1.0;  // cos(n_z·π·L_z/L_z) = (−1)^{n_z}
-        for (int p = 0; p < P; ++p) {
-            const double x1 = s.patchX[p] - 0.5 * s.patchW, x2 = s.patchX[p] + 0.5 * s.patchW;
-            const double y1 = s.patchY[p] - 0.5 * s.patchH, y2 = s.patchY[p] + 0.5 * s.patchH;
-            psi[static_cast<std::size_t>(n) * NP + N + p] = detail::meanCos1D(m.nx, g.Lx, x1, x2) *
-                                                             detail::meanCos1D(m.ny, g.Ly, y1, y2) * zSign;
+    if (slanted) {
+        // Slanted box (MODEL §5.6.3): Ψ̄ is the disk mean of cos(n_x π x'/L_x)·Φ_m over each rear face, with Φ_m from the FE
+        // interpolant. A closed back has no patches (§5.6.7(i)), so the ports are the drivers alone.
+        std::vector<prism::DiskSamples> disks;
+        disks.reserve(static_cast<std::size_t>(N));
+        for (int i = 0; i < N; ++i) disks.push_back(prism::sampleRearDisk(cross, frames[i], s.drvA, nr, nt));
+        std::vector<std::vector<std::vector<double>>> phiAt(cross.phi.size());  // [m][driver][disk point]
+        for (std::size_t mm = 0; mm < cross.phi.size(); ++mm)
+            for (int i = 0; i < N; ++i) phiAt[mm].push_back(prism::sampleNodal(cross, cross.phi[mm], disks[i]));
+        for (int n = 0; n < M; ++n) {
+            const ModeInfo& m = s.modeInfo[n];
+            const auto mm = static_cast<std::size_t>(m.crossMode);
+            for (int i = 0; i < N; ++i)
+                psi[static_cast<std::size_t>(n) * NP + i] = prism::diskMeanMode(disks[i], phiAt[mm][i], m.nx, g.Lx);
+        }
+    } else {
+        for (int n = 0; n < M; ++n) {
+            const ModeInfo& m = s.modeInfo[n];
+            for (int i = 0; i < N; ++i)
+                psi[static_cast<std::size_t>(n) * NP + i] =
+                    detail::diskMeanCosineMode(m.nx, m.ny, g.Lx, g.Ly, s.drvX[i], s.drvY[i], s.drvA, nr, nt);
+            const double zSign = (m.nz % 2 == 0) ? 1.0 : -1.0;  // cos(n_z·π·L_z/L_z) = (−1)^{n_z}
+            for (int p = 0; p < P; ++p) {
+                const double x1 = s.patchX[p] - 0.5 * s.patchW, x2 = s.patchX[p] + 0.5 * s.patchW;
+                const double y1 = s.patchY[p] - 0.5 * s.patchH, y2 = s.patchY[p] + 0.5 * s.patchH;
+                psi[static_cast<std::size_t>(n) * NP + N + p] = detail::meanCos1D(m.nx, g.Lx, x1, x2) *
+                                                                 detail::meanCos1D(m.ny, g.Ly, y1, y2) * zSign;
+            }
         }
     }
 
@@ -322,6 +381,12 @@ std::vector<ModeInfo> CavityModel::lowestModes(int n) const {
     std::vector<ModeInfo> out;
     if (n <= 0) return out;
     const Impl& s = *impl_;
+    if (s.slanted) {
+        // Slanted box (MODEL §5.6.2): the cross-section modes are computed only below f_1, so the list is the retained set.
+        const std::size_t take = std::min(s.modeInfo.size(), static_cast<std::size_t>(n));
+        out.assign(s.modeInfo.begin(), s.modeInfo.begin() + static_cast<std::ptrdiff_t>(take));
+        return out;
+    }
     // Analytic list, independent of the retained set: grow the frequency bound until it holds n modes.
     double fMax = std::max(2.0 * s.fSwitch, 1.0);
     std::vector<ModeIndex> cand;

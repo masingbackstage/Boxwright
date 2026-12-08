@@ -55,12 +55,13 @@ constexpr NameTable<EdgeProfile, 3> kEdgeProfileNames{{
     {EdgeProfile::Chamfer, "chamfer"},
     {EdgeProfile::Roundover, "roundover"},
 }};
-constexpr NameTable<Layout, 5> kLayoutNames{{
+constexpr NameTable<Layout, 6> kLayoutNames{{
     {Layout::L1x12, "1x12"},
     {Layout::L2x12, "2x12"},
     {Layout::L4x12, "4x12"},
     {Layout::L4x12Oversized, "4x12-oversized"},
     {Layout::Custom, "custom"},
+    {Layout::L4x12Slant, "4x12-slant"},
 }};
 constexpr NameTable<WiringKind, 4> kWiringNames{{
     {WiringKind::Auto, "auto"},

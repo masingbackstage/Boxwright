@@ -206,7 +206,9 @@ CabinetConfig makeNonDefaultConfig() {
     cab.liningCoverage = 0.5;
     cab.fillFraction = 0.25;
     cab.bracingVolume = 0.001;
-    cab.slantAngleDeg = 15.0;
+    // A nonzero slant is refused for the Custom layout (MODEL §5.6.7), so this fixture keeps the angle at zero. The slanted round
+    // trip, with its layout and angle, is in test_cabinet_presets.cpp: each preset is written, loaded back and compared as JSON.
+    cab.slantAngleDeg = 0.0;
     DriverPlacement first;
     first.x = 0.18;
     first.y = 0.3;
