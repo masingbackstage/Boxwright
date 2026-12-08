@@ -140,11 +140,14 @@ private:
 double grazingDirectivity(double x, BesselJ1& j1) { return x < 1e-8 ? 1.0 : 2.0 * j1(x) / x; }
 
 // ---------------------------------------------------------------- edge geometry -------------------------
-// Local frame of one box edge. For a box the in-face direction of face A that starts at the edge and runs
-// into the face is the inward normal of face B, so inA = −n_B and inB = −n_A (both ⊥ edge, mutually ⊥).
+// Local frame of one wedge (MODEL §8.4). inA is the unit in-face direction of face A that starts at the edge (⊥ edge),
+// and side = n_A is the air-side normal of face A, which is the sweep direction at θ = 0⁺. The exterior angle is measured
+// from inA through side. For a right-angle box edge (θ_W = 3π/2, perpendicular faces) inA = −n_B exactly, as before. A general
+// wedge (the hinge and top edge of the slanted box, §5.6.6(b)) has the ray of face B at cosθ_W·inA + sinθ_W·n_A, and n_B ⊥ that
+// ray, which gives inA = (n_B + cosθ_W·n_A)/sinθ_W.
 struct EdgeFrame {
     Vec3 origin, dir;        // edge start, unit direction along the edge
-    Vec3 inA, inB;           // unit in-face directions (along face A, along face B), ⊥ edge
+    Vec3 inA, side;          // unit in-face direction of face A and air-side normal of face A, ⊥ edge, mutually ⊥
     double length = 0.0;
     double nu = 0.0;         // ν = π/θ_W (MODEL §8.4)
 };
@@ -155,8 +158,13 @@ EdgeFrame makeFrame(const Wedge& w) {
     f.length = d.norm();
     f.dir = d * (1.0 / f.length);
     f.origin = w.start;
-    f.inA = w.faceNormalB * -1.0;
-    f.inB = w.faceNormalA * -1.0;
+    f.side = w.faceNormalA;
+    if (w.faceNormalA.dot(w.faceNormalB) == 0.0) {
+        f.inA = w.faceNormalB * -1.0;  // perpendicular faces: exact box form
+    } else {
+        const double c = std::cos(w.exteriorAngle), s = std::sin(w.exteriorAngle);
+        f.inA = (w.faceNormalB + w.faceNormalA * c) * (1.0 / s);
+    }
     f.nu = kPi / w.exteriorAngle;
     return f;
 }
@@ -171,8 +179,8 @@ struct EdgeCoords {
 EdgeCoords locate(const EdgeFrame& f, const Vec3& q) {
     const Vec3 w = q - f.origin;
     const double X = w.dot(f.inA);
-    const double Y = w.dot(f.inB);
-    double th = std::atan2(-Y, X);
+    const double Y = w.dot(f.side);  // the box form −w·inB of the old frame, bit for bit (inB = −n_A)
+    double th = std::atan2(Y, X);
     if (th < 0.0) th = (th > -kAngleEps) ? 0.0 : th + kTwoPi;
     return {w.dot(f.dir), std::hypot(X, Y), th};
 }
@@ -392,15 +400,50 @@ std::vector<Wedge> boxEdges(const BoxShape& box) {
     };
 }
 
-void frontEdgeDiffraction(const BoxShape& box, const Vec3& source, double apertureRadius, const FieldPoint& fp,
-                          const FrequencyGrid& grid, const Air& air, std::vector<cplx>& pressure,
+void frontEdgeDiffraction(const std::vector<Wedge>& edges, const Vec3& source, double apertureRadius,
+                          const FieldPoint& fp, const FrequencyGrid& grid, const Air& air, std::vector<cplx>& pressure,
                           std::vector<cplx>& gradient, const DiffractionOptions& opt) {
     const double step = edgeStep(grid, air, opt);
     EdgeDelayAccumulator H(grid);
-    for (const Wedge& w : boxEdges(box)) {
-        if (w.start.z == 0.0 && w.end.z == 0.0) accumulateFrontEdge(w, source, fp, step, air.c, H);  // E1–E4
-    }
+    for (const Wedge& w : edges) accumulateFrontEdge(w, source, fp, step, air.c, H);
     assemble(H, grid, air, apertureRadius, pressure, gradient);
+}
+
+void frontEdgeDiffraction(const BoxShape& box, const Vec3& source, double apertureRadius, const FieldPoint& fp,
+                          const FrequencyGrid& grid, const Air& air, std::vector<cplx>& pressure,
+                          std::vector<cplx>& gradient, const DiffractionOptions& opt) {
+    std::vector<Wedge> front;  // E1–E4
+    for (const Wedge& w : boxEdges(box))
+        if (w.start.z == 0.0 && w.end.z == 0.0) front.push_back(w);
+    frontEdgeDiffraction(front, source, apertureRadius, fp, grid, air, pressure, gradient, opt);
+}
+
+std::vector<Wedge> slantedFrontEdges(double width, double height, double theta) {
+    const double W = width, H = height;
+    const double zTop = -0.5 * H * std::tan(theta);                 // front edge of the top, MODEL §5.6.1
+    const Vec3 fr{0, 0, 1}, bo{0, -1, 0}, to{0, 1, 0}, le{-1, 0, 0}, ri{1, 0, 0};
+    const Vec3 up{0, std::sin(theta), std::cos(theta)};             // n̂_u of the upper baffle, MODEL §5.6.1
+    const double box = 1.5 * kPi;                                   // 90° box edges (MODEL §8.4)
+    std::vector<Wedge> out = {
+        Wedge{Vec3{0, 0, 0}, Vec3{W, 0, 0}, fr, bo, box},                  // bottom front
+        Wedge{Vec3{0, 0, 0}, Vec3{0, 0.5 * H, 0}, fr, le, box},            // side, lower part, x = 0
+        Wedge{Vec3{W, 0, 0}, Vec3{W, 0.5 * H, 0}, fr, ri, box},            // side, lower part, x = W
+    };
+    // Hinge (MODEL §8.4 table): a flat baffle at θ = 0 has no edge (β ≡ 0, row 30a), so it is omitted there.
+    if (theta > 0.0) out.push_back(Wedge{Vec3{0, 0.5 * H, 0}, Vec3{W, 0.5 * H, 0}, fr, up, kPi + theta});
+    out.push_back(Wedge{Vec3{0, 0.5 * H, 0}, Vec3{0, H, zTop}, up, le, box});       // side, upper part, x = 0
+    out.push_back(Wedge{Vec3{W, 0.5 * H, 0}, Vec3{W, H, zTop}, up, ri, box});       // side, upper part, x = W
+    out.push_back(Wedge{Vec3{0, H, zTop}, Vec3{W, H, zTop}, up, to, 1.5 * kPi - theta});  // top front
+    return out;
+}
+
+double btmCoefficient(double nu, double thetaS, double thetaR, double eta) {
+    // β of MODEL §8.4 with its four angle terms a = π ± θ_S ± θ_R; ch = cosh(νη) is common to them.
+    const double a[4] = {kPi + thetaS + thetaR, kPi + thetaS - thetaR, kPi - thetaS + thetaR, kPi - thetaS - thetaR};
+    const double ch = std::cosh(nu * eta);
+    double beta = 0.0;
+    for (const double ai : a) beta += std::sin(nu * ai) / (ch - std::cos(nu * ai));
+    return beta;
 }
 
 void rearToFrontDiffraction(const BoxShape& box, const Vec3& source, const FieldPoint& fp,

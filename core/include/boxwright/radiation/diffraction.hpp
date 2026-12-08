@@ -19,9 +19,24 @@ struct Wedge {
 };
 std::vector<Wedge> boxEdges(const BoxShape& box);   // the 12 edges
 
+// Front outline of the closed slanted box in the cabinet frame (MODEL §5.6.6(b), the §8.4 table): the straight wedges of the
+// front for width W, height H and slant θ, with the hinge included only for θ > 0 (a flat baffle has no edge at θ = 0).
+// Pure geometry: the radiation module takes wedges as data and does not read the cabinet configuration.
+std::vector<Wedge> slantedFrontEdges(double width, double height, double theta);
+
+// Exterior-angle BTM coefficient β of MODEL §8.4 at η (θ_W = π/ν): Σ_{±±} sin(ν(π±θ_S±θ_R))/(cosh(νη) − cos(ν(π±θ_S±θ_R))).
+// Exposed for the wedge checks of §16 row 30; the edge integrals use the same expression.
+double btmCoefficient(double nu, double thetaS, double thetaR, double eta);
+
 struct DiffractionOptions {
     double maxEdgeStep = 0.0;   // ≤ 0 → auto: λ_min/4 at fs/2 (but ≥ 2 mm)
 };
+
+// First-order diffraction over an arbitrary set of front wedges (MODEL §8.4, generic wedges): the same contract as the box
+// form below, with the edges given as data (for example slantedFrontEdges). `source` must lie on the front faces.
+void frontEdgeDiffraction(const std::vector<Wedge>& edges, const Vec3& source, double apertureRadius, const FieldPoint& fp,
+                          const FrequencyGrid& grid, const Air& air, std::vector<cplx>& pressure,
+                          std::vector<cplx>& gradient, const DiffractionOptions& opt = {});
 
 // First-order diffraction over the 4 FRONT edges for a point source of unit volume velocity located on the
 // front face (z = 0) at `source`, radiating into the front half-space. Consistent with the direct field

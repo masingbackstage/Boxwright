@@ -112,11 +112,30 @@ cplx baffledPistonImpedance(double k, double a, const Air& air) {
     return (air.rhoC() / S) * cplx{R1, X1};
 }
 
+namespace {
+// Grazing directivity 2J1(ka)/(ka) of a baffled piston (MODEL §6.2), with the ka → 0 limit 1.
+double pistonDirectivity(double ka) { return ka < 1e-8 ? 1.0 : 2.0 * besselJ1(ka) / ka; }
+} // namespace
+
 cplx mutualPistonImpedance(double k, double ai, double aj, double d, const Air& air) {
-    auto dir = [](double ka) { return ka < 1e-8 ? 1.0 : 2.0 * besselJ1(ka) / ka; };
     const double omega = k * air.c;
     const cplx g = kJ * omega * air.rho * std::exp(-kJ * (k * d)) / (kTwoPi * d);
-    return g * dir(k * ai) * dir(k * aj);
+    return g * pistonDirectivity(k * ai) * pistonDirectivity(k * aj);
+}
+
+cplx crossPlaneMutualImpedance(double k, double ai, double aj, double ci, double cj, double d, const Air& air) {
+    // Coplanar apertures (c = 0): exactly the §6.2 expression, with s = 1 in the directivity argument.
+    if (ci == 0.0 && cj == 0.0) return mutualPistonImpedance(k, ai, aj, d, air);
+    // MODEL §5.6.6(c): D_k = 2J1(k a_k s_k)/(k a_k s_k) when c_k ≥ 0 (the other aperture lies in front of k's plane), and 0
+    // when c_k < 0. s_k = √(1 − c_k²) projects the aperture's radius onto the plane seen from the other aperture.
+    auto factor = [k](double a, double c) {
+        if (c < 0.0) return 0.0;
+        const double s = std::sqrt(std::max(0.0, 1.0 - c * c));
+        return pistonDirectivity(k * a * s);
+    };
+    const double omega = k * air.c;
+    const cplx g = kJ * omega * air.rho * std::exp(-kJ * (k * d)) / (kTwoPi * d);
+    return g * factor(ai, ci) * factor(aj, cj);
 }
 
 cplx baffledRectImpedance(double k, double w, double h, const Air& air) {

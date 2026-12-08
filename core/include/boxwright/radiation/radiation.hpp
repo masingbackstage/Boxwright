@@ -21,6 +21,11 @@ cplx unflangedPistonImpedance(double k, double a, const Air& air);
 // Mutual radiation impedance between two baffled pistons i, j at centre distance d (MODEL §6.2):
 // Z = jωρ e^{-jkd}/(2πd) · [2J1(ka_i)/(ka_i)]·[2J1(ka_j)/(ka_j)].
 cplx mutualPistonImpedance(double k, double ai, double aj, double d, const Air& air);
+// Front mutual impedance between apertures on different planes (MODEL §5.6.6(c)): the §6.2 form with the in-plane factors
+// D_k = 2J1(k a_k s_k)/(k a_k s_k), s_k = √(1 − c_k²), and D_k = 0 when c_k < 0. c_i = n̂_i·û_i and c_j = n̂_j·û_j are the
+// cosines of each aperture's axis with its direction toward the other (û_i = d̂_ij, û_j = −d̂_ij). Symmetric in (i, j), and
+// equal to mutualPistonImpedance when c_i = c_j = 0.
+cplx crossPlaneMutualImpedance(double k, double ai, double aj, double ci, double cj, double d, const Air& air);
 // Baffled rectangular patch self impedance via equal-area circular piston (MODEL §5.5).
 cplx baffledRectImpedance(double k, double w, double h, const Air& air);
 
