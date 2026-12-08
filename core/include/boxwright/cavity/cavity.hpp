@@ -53,14 +53,21 @@ public:
 
     // Acoustic impedance matrix seen by the drivers' REAR faces (N×N, row-major), Pa·s/m³:
     //   p_i = Σ_j Z_ij U_j,  U_j = volume velocity pushed INTO the cavity by driver j's rear face.
-    // Closed box (MODEL §5.2, §5.4): modal sum with weights (1 − r) below √2·f_switch, residual mass, and a
-    // causal continuum above f_switch/√2 (the diffuse load, weighted by r). With enableModes = false: n = 0 plus
-    // the full piston residual only. Open/half-open backs (MODEL §5.5): the port model with the opening patches
-    // eliminated, blended log-linearly to the diffuse load (not yet causal, §15).
+    // Every back type (MODEL §5.4, §5.5): modal sum with weights (1 − r), residual mass, and a causal continuum above
+    // f_switch/√2 (the diffuse load, weighted by r), over the drivers and, for open/half-open backs, the opening
+    // patches. The patches are eliminated by a Schur complement; there is no blend. With enableModes = false: n = 0
+    // plus the full piston residual only.
     // For drivers whose effective mounting is FrontLoaded, a plane-wave duct of length t_b and radius
     // a_cut (the cutout) sits between the cone's rear face and the cavity (MODEL §4.3); it is included
     // here, so Z_ii is the impedance at the cone's rear face.
     void rearImpedance(double omega, std::vector<cplx>& Z) const;
+    // The same, and for open/half-open backs also the patch transfer X = (G_pp + Z_rad)⁻¹ G_pd at the same ω (nPatch×N,
+    // row-major, MODEL §5.5), from one port-matrix evaluation. X is empty for a closed box and zero where the patch system
+    // is singular (no flow through the openings, as in openingVelocities).
+    void rearImpedance(double omega, std::vector<cplx>& Z, std::vector<cplx>& X) const;
+    // Outward patch volume velocities U_patch = X·U_drv (MODEL §5.5) for a transfer X from rearImpedance at the same ω.
+    // X points to nPatch×N values and U holds the N driver volume velocities. Upatch is empty for a closed box.
+    void patchVelocities(const cplx* X, const std::vector<cplx>& U, std::vector<cplx>& Upatch) const;
 
     // Open/half-open only: outward volume velocities of the opening patches for given driver rear
     // volume velocities U (N), at ω. Empty for closed boxes.

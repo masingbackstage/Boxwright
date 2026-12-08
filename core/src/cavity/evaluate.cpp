@@ -1,6 +1,6 @@
 // Per-frequency evaluation of the cavity (MODEL §5.2–§5.5, §4.3): modal/port Green's function, truncation
-// residual, causal continuum above f_switch/√2 (closed boxes), opening patches, duct two-ports, and the
-// log-linear blend (openings only).
+// residual, causal continuum above f_switch/√2 over every port (drivers and opening patches), the Schur reduction of
+// the patch terminations, and the duct two-ports. One construction for every back type; no blend.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -71,7 +71,7 @@ void CavityModel::Impl::portMatrix(double omega, std::vector<cplx>& G) const {
     const cplx g0 = divR(divR(cplx{air.rhoC2(), 0.0}, veff), cplx{2.0 * delta0, omega});
 
     // Modal sum n ≥ 1 on the net-of-fill modal volume V_box (MODEL §5.3: modal terms use V_box). Mode weights are
-    // w_n = jω/(ω_n² − ω² + 2jδ_nω) (MODEL §5.2, e^{jωt}) times the closed-box weight 1 − r(f_n) (MODEL §5.4).
+    // w_n = jω/(ω_n² − ω² + 2jδ_nω) (MODEL §5.2, e^{jωt}) times the mode weight 1 − r(f_n) (MODEL §5.4).
     // Modes are taken eight at a time: the weights of a block come from one loop over contiguous per-mode arrays, which
     // the compiler vectorises (the divisions dominate), and the pair products are mode-major, so the block updates all
     // pairs. The summation order is fixed, so results are reproducible; they differ from a one-mode-at-a-time sum only
@@ -120,7 +120,7 @@ void CavityModel::Impl::portMatrix(double omega, std::vector<cplx>& G) const {
         }
     }
 
-    // Truncation residual (MODEL §5.2): Z_res = jω M_res for port pairs on the same wall.
+    // Truncation residual (MODEL §5.2, §5.5): Z_res = jω M_res for every port pair.
     if (opt.enableResidual) {
         for (int i = 0; i < NP; ++i)
             for (int j = 0; j < NP; ++j)
@@ -131,10 +131,20 @@ void CavityModel::Impl::portMatrix(double omega, std::vector<cplx>& G) const {
 bool CavityModel::Impl::patchTransfer(double omega, const std::vector<cplx>& G, std::vector<cplx>& X) const {
     const int N = nDrv, P = nPatch, NP = nPort;
     const double k = omega / air.c;
-    // Self radiation of a patch: baffled piston of equal area (MODEL §5.5); mutual: jωρe^{−jkd}/(2πd).
-    // Both are documented approximations for the back plane (see the report).
+    // Self radiation of a patch: baffled piston of equal area; mutual: the same baffled-piston form as the drivers
+    // (MODEL §5.5, §6.2). The point-source mutual jωρe^{−jkd}/(2πd) that stood here before is not passive: it
+    // lacks the piston directivity 2J1(ka)/ka that the self term carries, so Re Z_rad is indefinite above
+    // ka ≈ 0.3 (measured: 347 of 349 bins negative for a 4×4 open back). The piston form keeps Re Z_rad ≥ 0.
+    const double aEq = std::sqrt(patchW * patchH / kPi);
     const cplx self = radiation::baffledRectImpedance(k, patchW, patchH, air) +
                       kJ * omega * air.rho * neckLength / (patchW * patchH);
+    // Mutual term of two equal patches (MODEL §5.5): the baffled-piston form of radiation::mutualPistonImpedance,
+    //   Z_pq = jωρ e^{−jkd}/(2πd) · D²,  D = 2J1(ka)/ka,  a = aEq.
+    // D depends on the frequency only, since all patches share a, so it is evaluated once per call with the same expression
+    // and operation order as radiation::mutualPistonImpedance. Calling that function per ordered pair repeated the two J1
+    // evaluations (about 1.4 µs each) for every pair; the values are unchanged.
+    const double ka = k * aEq;
+    const double dirPatch = ka < 1e-8 ? 1.0 : 2.0 * radiation::besselJ1(ka) / ka;
     std::vector<cplx> A(static_cast<std::size_t>(P) * P), B(static_cast<std::size_t>(P) * N);
     for (int p = 0; p < P; ++p) {
         for (int q = 0; q < P; ++q) {
@@ -143,7 +153,9 @@ bool CavityModel::Impl::patchTransfer(double omega, const std::vector<cplx>& G, 
                 z += self;
             } else {
                 const double d = patchDist[static_cast<std::size_t>(p) * P + q];
-                z += kJ * omega * air.rho * std::exp(-kJ * (k * d)) / (kTwoPi * d);
+                const double omegaAc = k * air.c;  // radiation::mutualPistonImpedance uses k·c, not omega (rounding)
+                const cplx g = kJ * omegaAc * air.rho * std::exp(-kJ * (k * d)) / (kTwoPi * d);
+                z += g * dirPatch * dirPatch;
             }
             A[static_cast<std::size_t>(p) * P + q] = z;
         }
@@ -154,18 +166,28 @@ bool CavityModel::Impl::patchTransfer(double omega, const std::vector<cplx>& G, 
     return true;
 }
 
-void CavityModel::Impl::modalCavity(double omega, std::vector<cplx>& Z) const {
+void CavityModel::Impl::fullPortMatrix(double omega, std::vector<cplx>& G) const {
+    portMatrix(omega, G);
+    // Causal continuum over every port pair (MODEL §5.4, §5.5), added after the residual as the closed box always did.
+    if (hasContinuum) addContinuum(omega, G);
+}
+
+void CavityModel::Impl::modalCavity(double omega, std::vector<cplx>& Z, std::vector<cplx>* Xout) const {
     const int N = nDrv, NP = nPort;
+    std::vector<cplx> G;
+    fullPortMatrix(omega, G);
+    if (Xout) Xout->clear();
     if (nPatch == 0) {
-        // Closed box: the port matrix is the driver matrix (NP = N), so it is written straight into Z.
-        portMatrix(omega, Z);
+        // Closed box: the port matrix is the driver matrix (NP = N).
+        Z = std::move(G);
         return;
     }
-    std::vector<cplx> G;
-    portMatrix(omega, G);
     Z.assign(static_cast<std::size_t>(N) * N, cplx{});
     std::vector<cplx> X;
     const bool ok = patchTransfer(omega, G, X);
+    // Reported for the engine's per-bin record (MODEL §5.5): zero where the patch system is singular, since the openings
+    // then carry no flow, as in openingVelocities.
+    if (Xout) *Xout = ok ? X : std::vector<cplx>(static_cast<std::size_t>(nPatch) * N, cplx{});
     for (int i = 0; i < N; ++i) {
         for (int j = 0; j < N; ++j) {
             cplx z = G[static_cast<std::size_t>(i) * NP + j];
@@ -175,29 +197,6 @@ void CavityModel::Impl::modalCavity(double omega, std::vector<cplx>& Z) const {
                 for (int p = 0; p < nPatch; ++p)
                     z -= mulR(G[static_cast<std::size_t>(i) * NP + (N + p)], X[static_cast<std::size_t>(p) * N + j]);
             Z[static_cast<std::size_t>(i) * N + j] = z;
-        }
-    }
-}
-
-void CavityModel::Impl::diffuseDrivers(double omega, std::vector<cplx>& Z) const {
-    const int N = nDrv;
-    Z.assign(static_cast<std::size_t>(N) * N, cplx{});
-    const double k = omega / air.c;
-    // Z^diff_ii = Z^pist_half(ka) and Z^diff_i≠j = mutual baffled-piston impedance (MODEL §5.4). There is no
-    // reverberant term: the frequency-averaged power a source feeds into a reverberant box equals its half-space
-    // power, so absorption (ᾱ) does not enter the resistance at all.
-    const cplx piston = radiation::baffledPistonImpedance(k, drvA, air);
-    // Front-loaded drivers keep only the duct's series mass above f_switch (MODEL §4.3).
-    const cplx ductMass = ductRadius > 0.0
-                              ? kJ * omega * air.rho * ductLength / (kPi * ductRadius * ductRadius)
-                              : cplx{};
-    for (int i = 0; i < N; ++i) {
-        Z[static_cast<std::size_t>(i) * N + i] = piston + (frontLoaded[i] ? ductMass : cplx{});
-        for (int j = 0; j < N; ++j) {
-            if (j == i) continue;
-            const double d = drvDist[static_cast<std::size_t>(i) * N + j];
-            Z[static_cast<std::size_t>(i) * N + j] =
-                d > 0.0 ? radiation::mutualPistonImpedance(k, drvA, drvA, d, air) : piston;
         }
     }
 }
@@ -244,30 +243,46 @@ void CavityModel::Impl::applyDucts(double omega, std::vector<cplx>& Z) const {
 }
 
 void CavityModel::Impl::diffuseResistances(double f, std::vector<double>& rho) const {
-    const int N = nDrv;
-    rho.assign(static_cast<std::size_t>(N) * (N + 1) / 2, 0.0);
+    const int N = nDrv, NP = nPort, P = nPatch;
+    rho.assign(static_cast<std::size_t>(NP) * (NP + 1) / 2, 0.0);
     const double k = kTwoPi * f / air.c;
-    const cplx piston = radiation::baffledPistonImpedance(k, drvA, air);
-    for (int a = 0; a < N; ++a) {
-        for (int b = a; b < N; ++b) {
-            const double d = drvDist[static_cast<std::size_t>(a) * N + b];
-            const cplx z = a == b ? piston
-                                  : (d > 0.0 ? radiation::mutualPistonImpedance(k, drvA, drvA, d, air) : piston);
-            rho[tri(a, b)] = (2.0 / kPi) * z.real();  // ρ_ij = (2/π) Re Z^diff_ij (MODEL §5.4)
+    // Z^diff_aa: baffled piston of the port (equal area for a patch). Z^diff_ab: baffled-piston mutual of §6.2 (MODEL §5.4,
+    // §5.5). A driver and a patch sit on opposite walls, so their mutual uses the 3-D distance across the cavity. No
+    // reverberant term enters: absorption does not appear in the resistance (§5.4).
+    const cplx drvPiston = radiation::baffledPistonImpedance(k, drvA, air);
+    const double aEq = std::sqrt(patchW * patchH / kPi);
+    const cplx patchSelf = P > 0 ? radiation::baffledRectImpedance(k, patchW, patchH, air) : cplx{};
+    for (int a = 0; a < NP; ++a) {
+        for (int b = a; b < NP; ++b) {
+            cplx z{};
+            if (a == b) {
+                z = a < N ? drvPiston : patchSelf;
+            } else if (b < N) {  // two drivers on the baffle
+                const double d = drvDist[static_cast<std::size_t>(a) * N + b];
+                z = d > 0.0 ? radiation::mutualPistonImpedance(k, drvA, drvA, d, air) : drvPiston;
+            } else if (a >= N) {  // two patches on the back panel
+                const double d = patchDist[static_cast<std::size_t>(a - N) * P + (b - N)];
+                z = radiation::mutualPistonImpedance(k, aEq, aEq, d, air);
+            } else {  // driver a on the baffle (z' = 0), patch b on the back panel (z' = L_z)
+                const double dx = drvX[a] - patchX[b - N], dy = drvY[a] - patchY[b - N];
+                const double d = std::sqrt(dx * dx + dy * dy + geo.Lz * geo.Lz);
+                z = radiation::mutualPistonImpedance(k, drvA, aEq, d, air);
+            }
+            rho[tri(a, b)] = (2.0 / kPi) * z.real();  // ρ_ab = (2/π) Re Z^diff_ab (MODEL §5.4)
         }
     }
 }
 
 void CavityModel::Impl::addContinuum(double omega, std::vector<cplx>& Z) const {
-    const int N = nDrv;
+    const int NP = nPort;
     const std::size_t P = contDecay.size();
+    const std::size_t npairs = static_cast<std::size_t>(NP) * (NP + 1) / 2;
     const double omega2 = omega * omega;
-    // The continuum exists only for closed boxes (nPort = N), so the pair index tri(a, b) is the running index of the
-    // loops below: a outer, b ≥ a inner.
+    // The pair index tri(a, b) is the running index of the loops below: a outer, b ≥ a inner.
     // Constant ρ above Ω_max (MODEL §5.4): exact-mass tail s·ρ(Ω_max)/Ω_max on the upper triangle, s = jω.
     std::size_t t = 0;
-    for (int a = 0; a < N; ++a)
-        for (int b = a; b < N; ++b, ++t) Z[static_cast<std::size_t>(a) * N + b] += cplx{0.0, omega * contTail[t]};
+    for (int a = 0; a < NP; ++a)
+        for (int b = a; b < NP; ++b, ++t) Z[static_cast<std::size_t>(a) * NP + b] += cplx{0.0, omega * contTail[t]};
     if (P > 0) {
         // Panel k contributes p·I0 + q·I1 with I0 = ∫ s/(x²+β²) dx and I1 = ∫ x·s/(x²+β²) dx over [e_k, e_{k+1}],
         // β² = s² + 2δ_k s, principal root (Re β > 0). Closed forms: I0 = (s/β)[atan(e/β)] and I1 = (s/2)[ln(e²+β²)],
@@ -292,16 +307,17 @@ void CavityModel::Impl::addContinuum(double omega, std::vector<cplx>& Z) const {
             const cplx I0 = mulR(sOverBeta, dA);
             const cplx I1{-0.5 * omega * dL.imag(), 0.5 * omega * dL.real()};
             std::size_t tp = 0;
-            for (int a = 0; a < N; ++a)
-                for (int b = a; b < N; ++b, ++tp)
-                    Z[static_cast<std::size_t>(a) * N + b] += contP[tp * P + k] * I0 + contQ[tp * P + k] * I1;
+            for (int a = 0; a < NP; ++a)
+                for (int b = a; b < NP; ++b, ++tp)
+                    Z[static_cast<std::size_t>(a) * NP + b] += contP[k * npairs + tp] * I0 + contQ[k * npairs + tp] * I1;
             aLo = aHi;
             lLo = lHi;
         }
     }
-    // Symmetric by construction: the modal part is symmetric and the continuum was added to the upper triangle.
-    for (int a = 0; a < N; ++a)
-        for (int b = a + 1; b < N; ++b) Z[static_cast<std::size_t>(b) * N + a] = Z[static_cast<std::size_t>(a) * N + b];
+    // Symmetric by construction (reciprocity): the modal part is symmetric and the continuum was added to the upper
+    // triangle only.
+    for (int a = 0; a < NP; ++a)
+        for (int b = a + 1; b < NP; ++b) Z[static_cast<std::size_t>(b) * NP + a] = Z[static_cast<std::size_t>(a) * NP + b];
 }
 
 // ---------------------------------------------------------------- public API -----------------------------
@@ -312,25 +328,33 @@ void CavityModel::rearImpedance(double omega, std::vector<cplx>& Z) const {
     Z.assign(static_cast<std::size_t>(N) * N, cplx{});
     if (N == 0) return;
     const double w = std::max(omega, tuning::kMinOmega);
-    if (s.nPatch == 0) {
-        // Closed box (MODEL §5.2, §5.4): modal sum with weights (1 − r), residual mass, and the causal continuum
-        // above f_switch/√2. There is no blend for closed boxes; the duct two-port acts on the total (§4.3).
-        s.modalCavity(w, Z);
-        if (s.closedCont) s.addContinuum(w, Z);
-        s.applyDucts(w, Z);
-        return;
-    }
-    const double t = s.blendWeight(w / kTwoPi);  // openings only: 0 = port model, 1 = diffuse load (MODEL §5.5)
-    std::vector<cplx> zModal, zDiffuse;
-    if (t < 1.0) {
-        s.modalCavity(w, zModal);
-        s.applyDucts(w, zModal);
-    }
-    if (t > 0.0) s.diffuseDrivers(w, zDiffuse);
-    for (std::size_t k = 0; k < Z.size(); ++k) {
-        if (t <= 0.0) Z[k] = zModal[k];
-        else if (t >= 1.0) Z[k] = zDiffuse[k];
-        else Z[k] = (1.0 - t) * zModal[k] + t * zDiffuse[k];
+    // Every back type (MODEL §5.4, §5.5): the port network with its continuum, reduced to the drivers by the Schur
+    // complement of the opening patches (none for a closed box), then the duct two-ports (§4.3).
+    s.modalCavity(w, Z, nullptr);
+    s.applyDucts(w, Z);
+}
+
+void CavityModel::rearImpedance(double omega, std::vector<cplx>& Z, std::vector<cplx>& X) const {
+    const Impl& s = *impl_;
+    const int N = s.nDrv;
+    Z.assign(static_cast<std::size_t>(N) * N, cplx{});
+    X.clear();
+    if (N == 0) return;
+    const double w = std::max(omega, tuning::kMinOmega);
+    // The same network and arithmetic as the two-argument overload; X is that network's patch transfer (MODEL §5.5).
+    s.modalCavity(w, Z, &X);
+    s.applyDucts(w, Z);
+}
+
+void CavityModel::patchVelocities(const cplx* X, const std::vector<cplx>& U, std::vector<cplx>& Upatch) const {
+    const Impl& s = *impl_;
+    Upatch.assign(static_cast<std::size_t>(s.nPatch), cplx{});
+    if (X == nullptr || s.nPatch == 0 || s.nDrv == 0 || U.size() < static_cast<std::size_t>(s.nDrv)) return;
+    // U_patch = X·U_drv (MODEL §5.5), in the same summation order as openingVelocities.
+    for (int p = 0; p < s.nPatch; ++p) {
+        cplx u{};
+        for (int i = 0; i < s.nDrv; ++i) u += mulR(X[static_cast<std::size_t>(p) * s.nDrv + i], U[i]);
+        Upatch[p] = u;  // outward volume velocity of patch p
     }
 }
 
@@ -339,15 +363,14 @@ void CavityModel::openingVelocities(double omega, const std::vector<cplx>& U, st
     Upatch.assign(static_cast<std::size_t>(s.nPatch), cplx{});
     if (s.nPatch == 0 || s.nDrv == 0 || U.size() < static_cast<std::size_t>(s.nDrv)) return;
     const double w = std::max(omega, tuning::kMinOmega);
-    const double t = s.blendWeight(w / kTwoPi);
-    if (t >= 1.0) return;  // diffuse regime: openings carry no modelled outflow, the engine uses direct rear radiation
+    // U_patch = (G_pp + Z_rad)⁻¹ G_pd U_drv (MODEL §5.5): the same network as rearImpedance, with no weight.
     std::vector<cplx> G, X;
-    s.portMatrix(w, G);
+    s.fullPortMatrix(w, G);
     if (!s.patchTransfer(w, G, X)) return;
     for (int p = 0; p < s.nPatch; ++p) {
         cplx u{};
         for (int i = 0; i < s.nDrv; ++i) u += mulR(X[static_cast<std::size_t>(p) * s.nDrv + i], U[i]);
-        Upatch[p] = (1.0 - t) * u;  // outward volume velocity of patch p, faded out across the blend
+        Upatch[p] = u;  // outward volume velocity of patch p
     }
 }
 

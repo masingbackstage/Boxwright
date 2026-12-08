@@ -80,10 +80,7 @@ struct DriverRadiation {
 };
 
 struct RearRadiation {
-    std::vector<std::vector<cplx>> patchMic;     // [patch][k] mic output per unit outward volume velocity
-    std::vector<std::vector<cplx>> fallbackMic;  // [driver][k] statistical rear emission (above f_open)
-    double openingFraction = 0;                  // diffuse-field coherent amplitude factor sqrt(τ_o)
-    double fOpen = 0;
+    std::vector<std::vector<cplx>> patchMic;     // [patch][k] mic output per unit outward volume velocity (MODEL §8.5)
 };
 
 // Structural modal reduction of one front path on one grid (MODEL §6.1). Per bin, the cone-mode system
@@ -562,12 +559,6 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 if (openBack) {
                     const auto& patches = cav.openingPatches();
                     rr->patchMic.assign(P, std::vector<cplx>(K, cplx{}));
-                    double pmax = 0, Sopen = 0;
-                    for (const auto& pt : patches) {
-                        pmax = std::max({pmax, pt.width, pt.height});
-                        Sopen += pt.width * pt.height;
-                    }
-                    rr->fOpen = pmax > 0 ? air.c / (4.0 * pmax) : 0.0;
                     for (int p = 0; p < P; ++p) {
                         for (const auto& qp : quad) {
                             radiation::FieldPoint fp{qp.position, pose.axis};
@@ -576,24 +567,6 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                             for (std::size_t k = 0; k < K; ++k)
                                 rr->patchMic[p][k] += qp.weight * (alpha * pd[k] + (1.0 - alpha) * gd[k]);
                         }
-                    }
-                    // Above f_open the rear field is statistical (MODEL §5.4/§8.5): each driver's rear volume
-                    // velocity leaves through the opening with the diffuse-field energy fraction
-                    // τ_o = S_o / (S_o + Σ α_w S_w), represented coherently by its square root, emitted at
-                    // the opening point nearest to the driver.
-                    const auto& gcav = cav.geometry();
-                    const double wallAbs = constants::kBareWoodAbsorption * (gcav.surfaceArea - Sopen);
-                    rr->openingFraction = std::sqrt(Sopen / (Sopen + std::max(wallAbs, 1e-9)));
-                    rr->fallbackMic.assign(Nd, std::vector<cplx>(K, cplx{}));
-                    for (int i = 0; i < Nd; ++i) {
-                        int best = 0;
-                        double bd = 1e9;
-                        for (int p = 0; p < P; ++p) {
-                            const double d = std::hypot(patches[p].centre.x - cfg.cabinet.drivers[i].x,
-                                                        patches[p].centre.y - cfg.cabinet.drivers[i].y);
-                            if (d < bd) { bd = d; best = p; }
-                        }
-                        rr->fallbackMic[i] = P > 0 ? rr->patchMic[best] : std::vector<cplx>(K, cplx{});
                     }
                 }
                 impl_->rad.put(radBase, nfft, radAll);
@@ -644,13 +617,17 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         std::vector<cplx> alphaV(Nd), alphaPV(Nd), bV(Nd), cV(Nd);
         std::vector<cplx> Q(Nd), Prs(Nd), Urear(Nd), Upatch, Ze(Nd);
 
+        // Per-bin rear record (cached per grid): Z^rear (Nd×Nd), then for open/half-open backs the patch transfer X (P×Nd,
+        // MODEL §5.5) from the same port evaluation, so the emission below does not evaluate the port network again.
+        const std::size_t rearD = static_cast<std::size_t>(Nd) * static_cast<std::size_t>(Nd);
+        const std::size_t rearStride = rearD + (openBack ? static_cast<std::size_t>(P) * static_cast<std::size_t>(Nd) : 0);
         // Rear impedance on this grid (depends on the cavity layer and the grid only).
         {
             const uint64_t base = hashDoubles({fs}, cavKey);
             rearHit = impl_->rearZ.find(base, nfft);
             if (!rearHit) {
-                auto v = std::make_shared<std::vector<cplx>>(K * Nd * Nd, cplx{});
-                const std::size_t D = static_cast<std::size_t>(Nd) * static_cast<std::size_t>(Nd);
+                auto v = std::make_shared<std::vector<cplx>>(K * rearStride, cplx{});
+                const std::size_t D = rearStride;  // per-bin stride of the record
                 // Even bins of a doubled grid are the bins of the half grid at bit-identical frequencies; the cavity
                 // model is evaluated at absolute frequencies, so the copy is exact (same rule as the modal reduction).
                 std::size_t step = 1;
@@ -669,10 +646,11 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 const unsigned hw = std::thread::hardware_concurrency();
                 const std::size_t T = std::clamp(hw == 0 ? 1u : hw, 1u, kReductionThreads);
                 auto work = [&](std::size_t t) {
-                    std::vector<cplx> Zr;
+                    std::vector<cplx> Zr, Xr;
                     for (std::size_t k = first + step * t; k < K; k += step * T) {
-                        cav.rearImpedance(grid.omega(k), Zr);
+                        cav.rearImpedance(grid.omega(k), Zr, Xr);
                         std::copy(Zr.begin(), Zr.end(), v->begin() + static_cast<std::ptrdiff_t>(k * D));
+                        if (openBack) std::copy(Xr.begin(), Xr.end(), v->begin() + static_cast<std::ptrdiff_t>(k * D + rearD));
                     }
                 };
                 if (T == 1) {
@@ -715,7 +693,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             }
 
             // Acoustic coupling matrix Z^ac = Z^fm + Z^rear (MODEL §6.1–6.2).
-            const cplx* Zrear = rearZ.data() + k * Nd * Nd;
+            const cplx* Zrear = rearZ.data() + k * rearStride;
             for (int i = 0; i < Nd; ++i)
                 for (int j = 0; j < Nd; ++j) {
                     cplx z = Zrear[i * Nd + j];
@@ -797,19 +775,10 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             }
             if (openBack) {
                 for (int i = 0; i < Nd; ++i) Urear[i] = -Q[i];
-                cav.openingVelocities(w, Urear, Upatch);
-                // Blend patch model → statistical rear emission over half an octave around f_open.
-                double wStat = 0.0;
-                if (rear.fOpen > 0) {
-                    const double x = std::log2(f / rear.fOpen);
-                    wStat = std::clamp(x + 0.5, 0.0, 1.0);
-                }
-                cplx hr{};
-                if (wStat < 1.0)
-                    for (int p = 0; p < P && p < static_cast<int>(Upatch.size()); ++p) hr += (1.0 - wStat) * Upatch[p] * rear.patchMic[p][k];
-                if (wStat > 0.0)
-                    for (int i = 0; i < Nd; ++i) hr += wStat * rear.openingFraction * Urear[i] * rear.fallbackMic[i][k];
-                h += hr;
+                // X of this bin was computed with its Z^rear (same ω and network, MODEL §5.5): no second port evaluation.
+                cav.patchVelocities(rearZ.data() + k * rearStride + rearD, Urear, Upatch);
+                // Rear emission (MODEL §8.5): patch volume velocities of the port network, each to the microphone.
+                for (int p = 0; p < P && p < static_cast<int>(Upatch.size()); ++p) h += Upatch[p] * rear.patchMic[p][k];
             }
             H[k] = h * mic::capsuleResponse(cfg.mic.model, f);
         }
