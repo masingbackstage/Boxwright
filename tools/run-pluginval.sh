@@ -86,6 +86,17 @@ cmd=("$pluginval_bin" --validate "$plugin_path" --strictness-level "$strictness"
 if (( skip_gui )); then
   cmd+=(--skip-gui-tests)
 fi
+# BW_PLUGINVAL_GDB=1 runs pluginval under gdb and prints every thread's backtrace if it crashes. A crash after
+# "SUCCESS" (at unload or exit) has been seen once on CI and was not reproducible locally; this is how it gets diagnosed.
+use_gdb=0
+if [[ "${BW_PLUGINVAL_GDB:-0}" == "1" ]]; then
+  if command -v gdb >/dev/null 2>&1; then
+    use_gdb=1
+    cmd=(gdb -q -batch -return-child-result -ex "set pagination off" -ex run -ex "thread apply all bt" --args "${cmd[@]}")
+  else
+    echo "run-pluginval: BW_PLUGINVAL_GDB=1 but gdb is not installed; running without it" >&2
+  fi
+fi
 if [[ -z "${DISPLAY:-}" ]]; then
   if command -v xvfb-run >/dev/null 2>&1; then
     echo "run-pluginval: no DISPLAY; running pluginval under xvfb-run"
@@ -97,6 +108,19 @@ fi
 
 echo "run-pluginval: validating $plugin_path at strictness $strictness (logs in $out_dir)"
 status=0
-"${cmd[@]}" || status=$?
+if (( use_gdb )); then
+  log="$out_dir/pluginval-gdb.log"
+  set +e
+  "${cmd[@]}" 2>&1 | tee "$log"
+  status=${PIPESTATUS[0]}
+  set -e
+  # gdb reports a crash as a stop, not as the child's exit status, so a signal in the log is the failure.
+  if grep -q "received signal SIG" "$log"; then
+    echo "run-pluginval: pluginval crashed; the backtraces are above"
+    (( status == 0 )) && status=139
+  fi
+else
+  "${cmd[@]}" || status=$?
+fi
 echo "run-pluginval: pluginval exited with status $status"
 exit "$status"
