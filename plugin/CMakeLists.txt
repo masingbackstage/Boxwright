@@ -164,6 +164,7 @@ if(BW_BUILD_TESTS)
     tests/test_processor.cpp
     tests/test_state.cpp
     tests/test_payloads.cpp
+    tests/test_presets.cpp
     tests/test_web.cpp)
   target_include_directories(bw_plugin_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/tests)
   target_compile_definitions(bw_plugin_tests PRIVATE BW_PLUGIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

@@ -5,7 +5,7 @@
   "description": "Static web UI for the Boxwright plugin. No build step; see README.md.",
   "type": "module",
   "scripts": {
-    "test": "node --test tests/mapping.test.mjs tests/params-contract.test.mjs tests/snapshots.test.mjs",
+    "test": "node --test tests/mapping.test.mjs tests/params-contract.test.mjs tests/preset-contract.test.mjs tests/snapshots.test.mjs tests/view-model.test.mjs",
     "smoke": "node tests/ui-smoke.mjs"
   }
 }

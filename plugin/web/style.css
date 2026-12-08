@@ -667,3 +667,86 @@ input[type="text"],
   font-size: 12px;
   color: var(--danger);
 }
+
+/* Build status, validation messages and the preset list. */
+.build-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--accent);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2.4s;
+  }
+}
+
+.issues {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: rgba(255, 122, 122, 0.08);
+}
+
+.issues-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.issue {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.ctl-issue {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.ctl-issue-line {
+  display: block;
+}
+
+.ctl.has-issue {
+  padding-left: 8px;
+  border-left: 2px solid var(--danger);
+}
+
+.ctl [aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.preset-summary,
+.preset-note,
+.preset-source {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.preset-source {
+  color: var(--text-3);
+}

@@ -2,17 +2,20 @@
 //
 // This table only describes how controls look and what the mock backend starts from. The host
 // (APVTS) is authoritative for ranges, choices and values: the UI uses the `properties` it receives
-// through the bridge. tests/params-contract.mjs checks this table against PARAMS.md, so IDs, types,
+// through the bridge. tests/params-contract.test.mjs checks this table against PARAMS.md, so IDs, types,
 // ranges and choice lists must stay in step with that file. IDs are stable forever.
 //
 // Units are the UI units from PARAMS.md (cm, mm, %, deg, Ω, dB). The `def` values are the
 // defaults of bw::presets::defaultConfig() converted to UI units, except where PARAMS.md gives no
 // default (opening height, which the mock starts at 20 %).
 
+// The panels, in the order they are shown. Each parameter belongs to one group (below).
 export const GROUPS = [
   { id: "cabinet", title: "Cabinet" },
-  { id: "speaker", title: "Speaker & mounting" },
-  { id: "mic", title: "Microphone" },
+  { id: "back", title: "Back / lining" },
+  { id: "mounting", title: "Mounting" },
+  { id: "speaker", title: "Speaker" },
+  { id: "mic", title: "Mic" },
   { id: "output", title: "Output" },
 ];
 
@@ -27,6 +30,9 @@ export const GROUPS = [
 //   choices   enumerated choices from PARAMS.md (choice params); `mockChoices` where the host supplies them
 //   def       default in UI units (float), index (choice), boolean (bool)
 //   help      tooltip text
+//
+// `mockChoices` are the host's own names (presets::builtinSpeakers / builtinMics, then "Custom"), in the host's order.
+// Appending a mic keeps saved state, but it changes what a stored normalised value selects (PARAMS.md §1).
 export const PARAMS = [
   // ---- Cabinet ------------------------------------------------------------------------------
   { id: "layout", type: "choice", group: "cabinet", label: "Layout",
@@ -42,31 +48,46 @@ export const PARAMS = [
   { id: "baffleThickness", type: "float", group: "cabinet", label: "Baffle thickness", unit: "mm", decimals: 1, min: 9, max: 30, def: 18,
     help: "Also the length of the cutout duct for rear-loaded speakers." },
   { id: "backThickness", type: "float", group: "cabinet", label: "Back thickness", unit: "mm", decimals: 1, min: 6, max: 25, def: 12 },
-  { id: "backType", type: "choice", group: "cabinet", label: "Back", choices: ["Closed", "Open", "Half-open"], def: 0 },
-  { id: "openingHeight", type: "float", group: "cabinet", label: "Opening height", unit: "%", decimals: 0, min: 2, max: 100, def: 20,
-    help: "Percent of the internal back height. The opening spans the full internal width and hangs from the top of the back." },
-  { id: "liningThickness", type: "float", group: "cabinet", label: "Lining thickness", unit: "mm", decimals: 1, min: 0, max: 50, def: 0 },
-  { id: "liningCoverage", type: "float", group: "cabinet", label: "Lining coverage", unit: "%", decimals: 0, min: 0, max: 100, def: 100 },
-  { id: "fillFraction", type: "float", group: "cabinet", label: "Fill", unit: "%", decimals: 0, min: 0, max: 100, def: 0,
-    help: "Fraction of the net volume filled with absorbent material." },
-  { id: "grilleCloth", type: "bool", group: "cabinet", label: "Grille cloth", def: false },
 
-  // ---- Speaker & mounting -------------------------------------------------------------------
+  // ---- Back / lining ------------------------------------------------------------------------
+  { id: "backType", type: "choice", group: "back", label: "Back", choices: ["Closed", "Open", "Half-open"], def: 0 },
+  { id: "openingHeight", type: "float", group: "back", label: "Opening height", unit: "%", decimals: 0, min: 2, max: 100, def: 20,
+    help: "Percent of the internal back height. The opening spans the full internal width and hangs from the top of the back." },
+  { id: "liningThickness", type: "float", group: "back", label: "Lining thickness", unit: "mm", decimals: 1, min: 0, max: 50, def: 0 },
+  { id: "liningCoverage", type: "float", group: "back", label: "Lining coverage", unit: "%", decimals: 0, min: 0, max: 100, def: 100 },
+  { id: "fillFraction", type: "float", group: "back", label: "Fill", unit: "%", decimals: 0, min: 0, max: 100, def: 0,
+    help: "Fraction of the net volume filled with absorbent material." },
+  { id: "grilleCloth", type: "bool", group: "back", label: "Grille cloth", def: false },
+
+  // ---- Mounting -----------------------------------------------------------------------------
+  { id: "mounting", type: "choice", group: "mounting", label: "Mounting", choices: ["Front-loaded", "Rear-loaded"], def: 1 },
+  { id: "cutoutDiameter", type: "float", group: "mounting", label: "Cutout diameter", unit: "cm", decimals: 1, min: 24, max: 32, def: 28.2 },
+  { id: "edgeProfile", type: "choice", group: "mounting", label: "Edge profile", choices: ["Square", "Chamfer", "Roundover"], def: 0 },
+  { id: "edgeSize", type: "float", group: "mounting", label: "Edge size", unit: "mm", decimals: 1, min: 0, max: 15, def: 3 },
+
+  // ---- Speaker ------------------------------------------------------------------------------
   { id: "speaker", type: "choice", group: "speaker", label: "Speaker", def: 0,
-    mockChoices: ["Generic 12\" ceramic", "Generic 12\" alnico", "Generic 12\" high-power", "Custom"],
+    mockChoices: [
+      "Generic 12\" ceramic guitar speaker",
+      "Generic 12\" alnico guitar speaker",
+      "Generic 12\" high-power guitar speaker",
+      "Custom",
+    ],
     help: "Speaker preset. Built-in presets are generic / approximated unless a cited source is attached." },
-  { id: "mounting", type: "choice", group: "speaker", label: "Mounting", choices: ["Front-loaded", "Rear-loaded"], def: 1 },
-  { id: "cutoutDiameter", type: "float", group: "speaker", label: "Cutout diameter", unit: "cm", decimals: 1, min: 24, max: 32, def: 28.2 },
-  { id: "edgeProfile", type: "choice", group: "speaker", label: "Edge profile", choices: ["Square", "Chamfer", "Roundover"], def: 0 },
-  { id: "edgeSize", type: "float", group: "speaker", label: "Edge size", unit: "mm", decimals: 1, min: 0, max: 15, def: 3 },
   { id: "wiring", type: "choice", group: "speaker", label: "Wiring", choices: ["Auto", "Parallel", "Series", "Series-parallel"], def: 0 },
   { id: "ampOutputResistance", type: "float", group: "speaker", label: "Amp output resistance", unit: "Ω", decimals: 2,
     min: 0, max: 50, skew: 0.2, def: 0.1,
     help: "Amplifier output resistance (source impedance of the drive). Low values have the most travel." },
 
-  // ---- Microphone ---------------------------------------------------------------------------
+  // ---- Mic ----------------------------------------------------------------------------------
   { id: "mic", type: "choice", group: "mic", label: "Microphone", def: 0,
-    mockChoices: ["Dynamic cardioid (57-style)", "Ribbon figure-8", "Small-diaphragm condenser"],
+    mockChoices: [
+      "Dynamic cardioid (57-style), generic",
+      "Ribbon figure-8, generic",
+      "Small-diaphragm condenser, generic",
+      "Large-diaphragm condenser, generic",
+      "421-style dynamic cardioid, generic",
+    ],
     help: "Microphone model. Built-in models are generic / approximated." },
   { id: "micSpeaker", type: "choice", group: "mic", label: "Driver", choices: ["1", "2", "3", "4"], def: 0,
     help: "Driver the offsets refer to (clamped to the number of drivers)." },

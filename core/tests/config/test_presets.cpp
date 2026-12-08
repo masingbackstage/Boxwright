@@ -127,9 +127,9 @@ TEST_CASE("preset Qts values are underdamped and positive", "[config][presets]")
     }
 }
 
-TEST_CASE("built-in mics are the three generic presets", "[config][presets]") {
+TEST_CASE("built-in mics are the five generic presets", "[config][presets]") {
     const std::vector<MicModel> mics = presets::builtinMics();
-    REQUIRE(mics.size() == std::size_t{3});
+    REQUIRE(mics.size() == std::size_t{5});
     CHECK(mics[0].id == "dynamic-cardioid-generic");
     CHECK(mics[1].id == "ribbon-fig8-generic");
     CHECK(mics[2].id == "sdc-generic");
@@ -154,6 +154,18 @@ TEST_CASE("built-in mics are the three generic presets", "[config][presets]") {
     CHECK(mics[2].resonanceQ == 2.0);
     CHECK(mics[2].lowCornerHz == 30.0);
     CHECK(mics[2].highCornerHz == 20000.0);
+
+    // Appended in the plugin's order (PARAMS.md §1): large-diaphragm condenser, then the 421-style dynamic.
+    CHECK(mics[3].id == "large-diaphragm-condenser-generic");
+    CHECK(mics[3].pattern == 0.5);  // cardioid
+    CHECK(mics[3].capsuleRadius == 0.013);
+    CHECK(mics[3].resonanceHz == 12000.0);  // deliberate deviation from MODEL §10's "above the band" (see the source)
+    CHECK(mics[3].highCornerHz > mics[3].lowCornerHz);
+    CHECK(mics[4].id == "dynamic-421-style-generic");
+    CHECK(mics[4].pattern == 0.5);  // cardioid
+    CHECK(mics[4].capsuleRadius == 0.0125);
+    CHECK(mics[4].highCornerHz > mics[4].lowCornerHz);
+    CHECK(json(mics[4]) != json(MicModel{}));  // not the 57-style default with a new name
 }
 
 TEST_CASE("defaultConfig is the generic 1x12 closed cabinet and validates", "[config][presets]") {

@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -17,6 +16,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "boxwright/config/presets.hpp"
 #include "EventPayloads.hpp"
 #include "Exporter.hpp"
 #include "ExtraState.hpp"
@@ -51,6 +51,13 @@ struct SnapshotReply {
     std::string error;
 };
 
+// The outcome of a preset load (PARAMS.md §4). `index` is the index the load was asked for.
+struct PresetReply {
+    bool ok = false;
+    int index = -1;
+    std::string error;
+};
+
 class BoxwrightProcessor final : public juce::AudioProcessor, private juce::Timer {
 public:
     explicit BoxwrightProcessor(GeneratorFactory factory = {});
@@ -68,10 +75,12 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override;
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    // The built-in cabinet presets are the program list (PARAMS.md §4). A program loads like a snapshot recall. The program index
+    // is not saved in state.
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
@@ -129,6 +138,11 @@ public:
     // The snapshot status now: the active slot, the filled slots, and whether the sound differs from the active snapshot.
     SnapshotStatus snapshotStatus() const;
 
+    // Message thread. Loads built-in cabinet preset `index` (PARAMS.md §4): its cabinet parameters are set as one gesture, the
+    // environment and model options return to their defaults, the custom speaker is kept, and one IR is asked for. The mic and
+    // output keep their values. An index the processor does not hold is refused, and nothing changes.
+    PresetReply loadPreset(int index);
+
     static constexpr int kEventCheckIntervalMs = 20;
 
 private:
@@ -139,7 +153,7 @@ private:
     void applyOutcome(const BuildOutcome& outcome);
     void updateStatus();
     void ensureOfflineIr();
-    void setParametersAsGesture(std::initializer_list<std::pair<ParamIndex, float>> changes);
+    void setParametersAsGesture(const std::vector<std::pair<ParamIndex, float>>& changes);
     void setSnapshotValuesAsGesture(const SnapshotValues& values);
     SnapshotValues currentSnapshotValues() const noexcept;
     SnapshotStatus snapshotStatusLocked() const;  // stateMutex_ held
@@ -152,6 +166,7 @@ private:
     // The parameters themselves, for their normalised values (a snapshot holds those). Set once, in the constructor.
     std::array<juce::RangedAudioParameter*, kParamCount> parameters_{};
     SnapshotValues snapshotDefaults_{};  // the normalised defaults of the snapshot parameters, set once in the constructor
+    std::vector<bw::presets::CabinetPreset> presets_;  // the built-in cabinet presets: the program list, set once in the constructor
 
     IrChannels channels_;         // realtime: fed by worker_
     IrChannels offlineChannels_;  // offline renders: fed synchronously by offlineWorker_
@@ -176,6 +191,7 @@ private:
     ExtraState extra_;
     ParsedExtra parsed_;
     std::uint64_t extraRevision_ = 0;  // bumped by setStateInformation
+    std::optional<int> loadedPreset_;  // the preset last loaded; nullopt after a state load (the program index is not saved)
     std::array<float, kParamCount> lastSnapshot_{};
     std::uint64_t lastRevision_ = 0;
     double lastRate_ = 0.0;
@@ -200,6 +216,7 @@ private:
         bool diagnostics = false;
         bool ir = false;
         bool snapshots = false;
+        bool presets = false;
     };
     Due due_;
 };

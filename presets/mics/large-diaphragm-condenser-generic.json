@@ -1,0 +1,12 @@
+{
+  "capsuleRadius": 0.013,
+  "generic": true,
+  "highCornerHz": 20000.0,
+  "id": "large-diaphragm-condenser-generic",
+  "lowCornerHz": 20.0,
+  "name": "Large-diaphragm condenser, generic",
+  "pattern": 0.5,
+  "resonanceGainDb": 3.0,
+  "resonanceHz": 12000.0,
+  "resonanceQ": 1.0
+}

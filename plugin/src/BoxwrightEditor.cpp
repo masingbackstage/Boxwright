@@ -27,6 +27,9 @@ constexpr int kEventTimerMs = 34;
 // The largest IR length a request may name. Anything larger is refused before it is compared with the four choices.
 constexpr double kMaxRequestedLength = 1048576.0;
 
+// The largest preset index a request may name. A larger one is refused before it is converted to an int.
+constexpr double kMaxRequestedPreset = 1024.0;
+
 // The reply to exportIr: { ok, path, error } (PARAMS.md §4).
 juce::var exportReply(bool ok, const std::string& path, const std::string& error) {
     juce::DynamicObject::Ptr object = new juce::DynamicObject();
@@ -77,6 +80,25 @@ juce::var unknownSnapshotSlotReply() {
     object->setProperty("ok", false);
     object->setProperty("slot", juce::String());
     object->setProperty("error", juce::String("Unknown snapshot slot."));
+    return juce::var(object.get());
+}
+
+// The preset index a request names: a whole number from 0 up, or nullopt when it names none. The processor refuses an index it
+// does not hold (PARAMS.md §4).
+std::optional<int> presetIndexField(const juce::Array<juce::var>& args) {
+    const juce::var request = args.isEmpty() ? juce::var() : args[0];
+    const auto index = numberField(request, "index");
+    if (!index || !std::isfinite(*index) || *index != std::floor(*index)) return std::nullopt;
+    if (*index < 0.0 || *index > kMaxRequestedPreset) return std::nullopt;
+    return static_cast<int>(*index);
+}
+
+// The reply to loadPreset: { ok, index, error } (PARAMS.md §4).
+juce::var presetReply(const PresetReply& reply) {
+    juce::DynamicObject::Ptr object = new juce::DynamicObject();
+    object->setProperty("ok", reply.ok);
+    object->setProperty("index", reply.index);
+    object->setProperty("error", juce::String(reply.error));
     return juce::var(object.get());
 }
 
@@ -201,6 +223,12 @@ void BoxwrightEditor::createWebView() {
                   .withNativeFunction("toggleSnapshot",
                                       [this](const juce::Array<juce::var>&, Completion completion) {
                                           completion(snapshotReply(processor_.toggleSnapshot()));
+                                      })
+                  .withNativeFunction("loadPreset",
+                                      [this](const juce::Array<juce::var>& args, Completion completion) {
+                                          const auto index = presetIndexField(args);
+                                          completion(index ? presetReply(processor_.loadPreset(*index))
+                                                           : presetReply(PresetReply{false, -1, "Unknown cabinet preset."}));
                                       });
 
     for (auto& relay : sliderRelays_) options = options.withOptionsFrom(*relay);

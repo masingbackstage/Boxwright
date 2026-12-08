@@ -13,6 +13,7 @@
 
 #include "ExtraState.hpp"
 #include "boxwright/config/cabinet_config.hpp"
+#include "boxwright/config/presets.hpp"
 #include "boxwright/engine.hpp"
 
 namespace bw::plugin {
@@ -53,5 +54,8 @@ struct SnapshotStatus {
 
 // { active: "A" | "B" | null, filled: { A: bool, B: bool }, differs: bool } (PARAMS.md §4).
 juce::var snapshotsPayload(const SnapshotStatus& status);
+
+// The presets event (PARAMS.md §4): the built-in cabinet presets in program order, and the index of the one loaded, or -1.
+juce::var presetsPayload(const std::vector<bw::presets::CabinetPreset>& presets, std::optional<int> loaded);
 
 }  // namespace bw::plugin
