@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <string>
 
 #include "ParameterIds.hpp"
@@ -53,6 +54,30 @@ ExportOptions parseExportOptions(const juce::var& request) {
     options.length = wholeLength ? static_cast<int>(length) : 0;
     options.format = request.getProperty(juce::Identifier("format"), juce::var()).toString().toStdString();
     return options;
+}
+
+// The slot a snapshot request names, "A" or "B" (PARAMS.md §4), or nothing when it names neither.
+std::optional<SnapshotSlot> snapshotSlotField(const juce::Array<juce::var>& args) {
+    const juce::var request = args.isEmpty() ? juce::var() : args[0];
+    return snapshotSlotFromName(request.getProperty(juce::Identifier("slot"), juce::var()).toString().toStdString());
+}
+
+// The reply to a snapshot call: { ok, slot, error } (PARAMS.md §4).
+juce::var snapshotReply(const SnapshotReply& reply) {
+    juce::DynamicObject::Ptr object = new juce::DynamicObject();
+    object->setProperty("ok", reply.ok);
+    object->setProperty("slot", juce::String(snapshotSlotName(reply.slot)));
+    object->setProperty("error", juce::String(reply.error));
+    return juce::var(object.get());
+}
+
+// The reply when a request names no slot. Nothing was done, so no slot is reported.
+juce::var unknownSnapshotSlotReply() {
+    juce::DynamicObject::Ptr object = new juce::DynamicObject();
+    object->setProperty("ok", false);
+    object->setProperty("slot", juce::String());
+    object->setProperty("error", juce::String("Unknown snapshot slot."));
+    return juce::var(object.get());
 }
 
 }  // namespace
@@ -149,6 +174,25 @@ void BoxwrightEditor::createWebView() {
                                                            }
                                                            completion(juce::var());
                                                        });
+
+    // The snapshot calls (PARAMS.md §4, §5). Store and recall name their slot in the request; toggle takes no slot.
+    options = options
+                  .withNativeFunction("storeSnapshot",
+                                      [this](const juce::Array<juce::var>& args, Completion completion) {
+                                          const auto slot = snapshotSlotField(args);
+                                          completion(slot ? snapshotReply(processor_.storeSnapshot(*slot))
+                                                          : unknownSnapshotSlotReply());
+                                      })
+                  .withNativeFunction("recallSnapshot",
+                                      [this](const juce::Array<juce::var>& args, Completion completion) {
+                                          const auto slot = snapshotSlotField(args);
+                                          completion(slot ? snapshotReply(processor_.recallSnapshot(*slot))
+                                                          : unknownSnapshotSlotReply());
+                                      })
+                  .withNativeFunction("toggleSnapshot",
+                                      [this](const juce::Array<juce::var>&, Completion completion) {
+                                          completion(snapshotReply(processor_.toggleSnapshot()));
+                                      });
 
     for (auto& relay : sliderRelays_) options = options.withOptionsFrom(*relay);
     for (auto& relay : comboRelays_) options = options.withOptionsFrom(*relay);

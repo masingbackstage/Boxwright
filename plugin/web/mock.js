@@ -10,6 +10,7 @@
 
 import { PARAMS, PARAM_BY_ID, MOCK_TYPICAL_SIZE_CM } from "./params.js";
 import { clamp, normalisedToScaled, scaledToNormalised } from "./mapping.js";
+import { SNAPSHOT_EXCLUDED_IDS, SNAPSHOT_SLOTS, soundDiffers, toggleTarget } from "./snapshot-model.js";
 
 // ---------------------------------------------------------------- JUCE-shaped objects ---------------
 class ListenerList {
@@ -134,6 +135,12 @@ function logSpace(lo, hi, n) {
   return out;
 }
 
+// The slot a snapshot native was called with ({ slot: "A" | "B" }), or null for anything else.
+function slotArgument(args) {
+  const slot = args && typeof args === "object" ? args.slot : undefined;
+  return SNAPSHOT_SLOTS.includes(slot) ? slot : null;
+}
+
 // ---------------------------------------------------------------- the mock backend -------------------
 export function createMockBackend() {
   const states = { sliders: new Map(), combos: new Map(), toggles: new Map() };
@@ -148,6 +155,10 @@ export function createMockBackend() {
   let regenTimer = 0;
   let pendingGenTimer = 0;
   let lastStatusState = "idle";
+  // A/B snapshots (PARAMS.md §5, the section below). The bank holds normalised values, as the host's does.
+  const snapshotIds = PARAMS.map((spec) => spec.id).filter((id) => !SNAPSHOT_EXCLUDED_IDS.includes(id));
+  const bank = { active: null, slots: { A: null, B: null } };
+  let lastSnapshotJson = "";
 
   for (const spec of PARAMS) {
     if (spec.type === "float") model[spec.id] = spec.def;
@@ -208,6 +219,7 @@ export function createMockBackend() {
     // Echo to the JS states asynchronously, like the host's valueChanged after an APVTS change.
     setTimeout(() => refreshState(id), 0);
     onModelChanged(id);
+    emitSnapshots();
   }
 
   function initialUpdate(id) {
@@ -464,6 +476,67 @@ export function createMockBackend() {
     }, 350);
   }
 
+  // ------------------------------------------------ A/B snapshots (PARAMS.md §5)
+  // The host stores normalised values, and so does the mock, so soundDiffers() compares like with like. The mock has no
+  // Extra settings, so a snapshot holds the 31 parameters only. mix, outputGain and bypass are never stored or recalled.
+  function normalisedOf(spec, value) {
+    if (spec.type === "float") return scaledToNormalised(value, { start: spec.min, end: spec.max, skew: spec.skew ?? 1 });
+    if (spec.type === "choice") {
+      const n = choicesOf(spec).length;
+      return n > 1 ? value / (n - 1) : 0;
+    }
+    return value ? 1 : 0;
+  }
+
+  function plainOf(spec, norm) {
+    if (spec.type === "float") return normalisedToScaled(norm, { start: spec.min, end: spec.max, skew: spec.skew ?? 1 });
+    if (spec.type === "choice") {
+      const top = Math.max(0, choicesOf(spec).length - 1);
+      return clamp(Math.round(norm * top), 0, top);
+    }
+    return norm >= 0.5;
+  }
+
+  function currentNormalised() {
+    const out = {};
+    for (const id of snapshotIds) out[id] = normalisedOf(PARAM_BY_ID.get(id), model[id]);
+    return out;
+  }
+
+  function snapshotPayload() {
+    const differs = bank.active !== null && soundDiffers(currentNormalised(), bank.slots[bank.active].values);
+    return { active: bank.active, filled: { A: bank.slots.A !== null, B: bank.slots.B !== null }, differs };
+  }
+
+  // The `snapshots` event goes out when its content changes, as the host sends it; a snapshot operation always sends it.
+  function emitSnapshots(force = false) {
+    const payload = snapshotPayload();
+    const json = JSON.stringify(payload);
+    if (!force && json === lastSnapshotJson) return;
+    lastSnapshotJson = json;
+    emit("snapshots", payload);
+  }
+
+  function scheduleRegenerate() {
+    clearTimeout(regenTimer);
+    regenTimer = setTimeout(regenerate, 250);
+  }
+
+  // Recall: every snapshot parameter is set, then one regeneration covers the whole change. A recall that changes
+  // nothing schedules none, as the host's unchanged request does not rebuild (PARAMS.md §5).
+  function applySnapshot(slot) {
+    const stored = bank.slots[slot].values;
+    // A value within tolerance is the same setting (PARAMS.md §5), so a recall that moves nothing schedules nothing.
+    const changed = soundDiffers(currentNormalised(), stored);
+    for (const id of snapshotIds) model[id] = plainOf(PARAM_BY_ID.get(id), stored[id]);
+    bank.active = slot;
+    for (const id of snapshotIds) setTimeout(() => refreshState(id), 0);
+    if (changed) {
+      emit("geometry", geometryPayload());
+      scheduleRegenerate();
+    }
+  }
+
   // ------------------------------------------------ native functions (JS → host)
   const natives = {
     exportIr(args) {
@@ -485,6 +558,7 @@ export function createMockBackend() {
     requestState() {
       emit("geometry", geometryPayload());
       emit("status", statusPayload(lastStatusState === "generating" ? "generating" : undefined));
+      emitSnapshots(true);
       if (lastDiagnostics) dispatch("diagnostics", lastDiagnostics);
       if (lastIr) dispatch("ir", lastIr);
       // The plugin generates an IR when it starts; the mock does the same when it has none yet.
@@ -499,10 +573,39 @@ export function createMockBackend() {
       model.micDistance = clamp(Number(distance), 0, 100);
       for (const id of ["micOffsetX", "micOffsetY", "micDistance"]) setTimeout(() => refreshState(id), 0);
       log.push({ call: "setMicPosition", args: { offsetX: model.micOffsetX, offsetY: model.micOffsetY, distance: model.micDistance } });
+      emitSnapshots();
       emit("geometry", geometryPayload());
       clearTimeout(regenTimer);
       regenTimer = setTimeout(regenerate, 250);
       return { ok: true };
+    },
+    // Replies are { ok, slot, error } (PARAMS.md §4). A store makes its slot active; a recall or toggle sets the slot's
+    // values and makes it active. None of them stores anything implicitly.
+    storeSnapshot(args) {
+      const slot = slotArgument(args);
+      if (!slot) return { ok: false, slot: "", error: "Unknown snapshot slot." };
+      bank.slots[slot] = { values: currentNormalised() };
+      bank.active = slot;
+      log.push({ call: "storeSnapshot", slot });
+      emitSnapshots(true);
+      return { ok: true, slot, error: "" };
+    },
+    recallSnapshot(args) {
+      const slot = slotArgument(args);
+      if (!slot) return { ok: false, slot: "", error: "Unknown snapshot slot." };
+      if (!bank.slots[slot]) return { ok: false, slot, error: `Slot ${slot} is empty; store the current settings there first.` };
+      applySnapshot(slot);
+      log.push({ call: "recallSnapshot", slot });
+      emitSnapshots(true);
+      return { ok: true, slot, error: "" };
+    },
+    toggleSnapshot() {
+      const target = toggleTarget(snapshotPayload());
+      if (!bank.slots[target]) return { ok: false, slot: target, error: `Slot ${target} is empty; store the current settings there first.` };
+      applySnapshot(target);
+      log.push({ call: "toggleSnapshot", slot: target });
+      emitSnapshots(true);
+      return { ok: true, slot: target, error: "" };
     },
   };
 
@@ -546,6 +649,7 @@ export function createMockBackend() {
       set: (id, value) => hostSet(id, value),
       payloads: () => ({ geometry: geometryPayload(), status: statusPayload(), diagnostics: lastDiagnostics, ir: lastIr }),
       generation: () => generation,
+      snapshots: () => snapshotPayload(),
       hostSet,
     },
   };

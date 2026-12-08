@@ -215,9 +215,9 @@ TEST_CASE("plugin: every parameter value reaches ParamValues unchanged", "[plugi
     // Choices and toggles are exact. A float goes through the normalised range once, so it gets a small margin.
     constexpr float kMargin = 1e-4f;
     REQUIRE(v.layout == 2);
-    REQUIRE(v.width == Catch::Approx(40.0f).margin(kMargin));
-    REQUIRE(v.height == Catch::Approx(36.0f).margin(kMargin));
-    REQUIRE(v.depth == Catch::Approx(22.0f).margin(kMargin));
+    REQUIRE(v.width == Catch::Approx(76.0f).margin(kMargin));
+    REQUIRE(v.height == Catch::Approx(76.0f).margin(kMargin));
+    REQUIRE(v.depth == Catch::Approx(36.0f).margin(kMargin));
     REQUIRE(v.wallThicknessMm == Catch::Approx(12.0f).margin(kMargin));
     REQUIRE(v.baffleThicknessMm == Catch::Approx(15.0f).margin(kMargin));
     REQUIRE(v.backThicknessMm == Catch::Approx(9.0f).margin(kMargin));

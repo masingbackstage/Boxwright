@@ -1,9 +1,11 @@
 // test_processor.cpp: the processor end to end with stub engines: the first IR, the audio path, bypass, the real-time rule,
 // the background rebuild, mono, latency, the offline render, export, state and the microphone gesture (PARAMS.md §3, §4;
-// ARCHITECTURE.md §4). The last export test runs the real engine and is tagged [slow].
+// ARCHITECTURE.md §4). The last export test runs the real engine and is tagged [slow]. The A/B snapshot tests (PARAMS.md §5)
+// are tagged [snapshot].
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -67,6 +69,63 @@ std::vector<float> renderOffline(double widthCm, int blocks) {
     }
     return out;
 }
+
+// The raw value of every parameter, in index order.
+std::array<float, kParamCount> allRawValues(BoxwrightProcessor& processor) {
+    std::array<float, kParamCount> out{};
+    for (std::size_t i = 0; i < kParamCount; ++i) out[i] = rawValue(processor, kParamIds[i]);
+    return out;
+}
+
+// Moves every sound parameter to its default, as a user resetting the sound would.
+void resetSound(BoxwrightProcessor& processor) {
+    for (const ParamIndex i : kSnapshotParams) {
+        auto* p = processor.parameters().getParameter(kParamIds[indexOf(i)]);
+        REQUIRE(p != nullptr);
+        p->setValueNotifyingHost(p->getDefaultValue());
+    }
+}
+
+// Runs audio blocks and drains the outcomes for `span` with nothing changed, so a build that was asked for has time to finish.
+void settle(BoxwrightProcessor& processor, std::chrono::milliseconds span) {
+    juce::AudioBuffer<float> buffer(2, 512);
+    juce::MidiBuffer midi;
+    const auto end = std::chrono::steady_clock::now() + span;
+    while (std::chrono::steady_clock::now() < end) {
+        buffer.clear();
+        processor.processBlock(buffer, midi);
+        processor.drainOutcomes();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+// The hash of the configuration the stub engine built last, or 0 before any build.
+std::uint64_t lastBuiltHash(GeneratorLog& log) {
+    std::lock_guard<std::mutex> lock(log.mutex);
+    return log.hashes.empty() ? 0 : log.hashes.back();
+}
+
+// The event with this name in a batch, or null when the batch has none.
+const PendingEvent* findEvent(const std::vector<PendingEvent>& events, const char* name) {
+    for (const auto& event : events) {
+        if (event.name.toString() == juce::String(name)) return &event;
+    }
+    return nullptr;
+}
+
+// Counts the gestures a parameter reports to its listeners, which is what a host sees of each change.
+struct GestureCounter final : juce::AudioProcessorParameter::Listener {
+    int starts = 0;
+    int ends = 0;
+    void parameterValueChanged(int, float) override {}
+    void parameterGestureChanged(int, bool starting) override {
+        if (starting) {
+            ++starts;
+        } else {
+            ++ends;
+        }
+    }
+};
 
 }  // namespace
 
@@ -392,4 +451,191 @@ TEST_CASE("plugin: state that is not XML leaves the parameters alone", "[plugin]
     const char junk[] = "not a state";
     h.processor.setStateInformation(junk, static_cast<int>(sizeof(junk)));
     REQUIRE(rawValue(h.processor, "width") == before);
+}
+
+TEST_CASE("plugin: recalling a snapshot asks the worker for one IR, however many parameters change", "[plugin][snapshot]") {
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+
+    // Storing builds nothing, so this sound is not built until it is recalled.
+    for (const auto& s : nonDefaultSettings()) setParameter(h.processor, s.id, s.value);
+    const RenderRequest stored = h.processor.currentRequest();
+    for (const std::string& error : stored.errors) UNSCOPED_INFO(error);
+    REQUIRE(stored.valid());
+    const std::size_t builtBeforeStore = h.log->count();
+    REQUIRE(h.processor.storeSnapshot(SnapshotSlot::A).ok);
+    REQUIRE(h.log->count() == builtBeforeStore);
+
+    // Back to the default sound, which is built and installed already.
+    resetSound(h.processor);
+    h.processor.refreshNow();
+    settle(h.processor, std::chrono::milliseconds(50));
+    const std::size_t beforeRecall = h.log->count();
+
+    REQUIRE(h.processor.recallSnapshot(SnapshotSlot::A).ok);
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == stored.hash; });
+    // Every parameter changed, and the worker was asked once: one new build, of the recalled sound.
+    REQUIRE(h.log->count() == beforeRecall + 1);
+    REQUIRE(lastBuiltHash(*h.log) == stored.hash);
+}
+
+TEST_CASE("plugin: a recall that changes nothing asks the worker for nothing", "[plugin][snapshot]") {
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+    REQUIRE(h.processor.storeSnapshot(SnapshotSlot::A).ok);
+    const std::size_t builds = h.log->count();
+
+    REQUIRE(h.processor.recallSnapshot(SnapshotSlot::A).ok);
+    settle(h.processor, std::chrono::milliseconds(50));
+    REQUIRE(h.log->count() == builds);
+    REQUIRE_FALSE(h.processor.snapshotStatus().differs);
+}
+
+TEST_CASE("plugin: storing a snapshot builds nothing and moves no parameter", "[plugin][snapshot]") {
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+    for (const auto& s : nonDefaultSettings()) setParameter(h.processor, s.id, s.value);
+    const auto before = allRawValues(h.processor);
+    const std::size_t builds = h.log->count();
+
+    const SnapshotReply reply = h.processor.storeSnapshot(SnapshotSlot::B);
+    REQUIRE(reply.ok);
+    REQUIRE(reply.slot == SnapshotSlot::B);
+    settle(h.processor, std::chrono::milliseconds(50));
+    REQUIRE(allRawValues(h.processor) == before);
+    REQUIRE(h.log->count() == builds);
+    REQUIRE(h.processor.snapshotStatus().active == SnapshotSlot::B);
+}
+
+TEST_CASE("plugin: recalling an empty slot is refused and changes nothing", "[plugin][snapshot]") {
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+    setParameter(h.processor, "width", 40.0f);
+    const auto before = allRawValues(h.processor);
+    const std::size_t builds = h.log->count();
+
+    const SnapshotReply reply = h.processor.recallSnapshot(SnapshotSlot::B);
+    REQUIRE_FALSE(reply.ok);
+    REQUIRE(reply.slot == SnapshotSlot::B);
+    REQUIRE(reply.error == "Slot B is empty; store the current settings there first.");
+    settle(h.processor, std::chrono::milliseconds(50));
+    REQUIRE(allRawValues(h.processor) == before);
+    REQUIRE(h.log->count() == builds);
+    REQUIRE_FALSE(h.processor.snapshotStatus().active.has_value());
+}
+
+TEST_CASE("plugin: toggle recalls the other slot and stores nothing, so an unsaved edit is dropped", "[plugin][snapshot]") {
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+    const float defaultWidth = rawValue(h.processor, "width");
+
+    REQUIRE(h.processor.storeSnapshot(SnapshotSlot::B).ok);  // B holds the default sound
+    setParameter(h.processor, "width", 40.0f);
+    REQUIRE(h.processor.storeSnapshot(SnapshotSlot::A).ok);  // A holds the 40 cm sound and is active
+    setParameter(h.processor, "width", 30.0f);               // an edit that is not stored
+    REQUIRE(h.processor.snapshotStatus().differs);
+
+    const SnapshotReply first = h.processor.toggleSnapshot();  // A is active, so B is recalled
+    REQUIRE(first.ok);
+    REQUIRE(first.slot == SnapshotSlot::B);
+    REQUIRE(rawValue(h.processor, "width") == Catch::Approx(defaultWidth));
+    REQUIRE(h.processor.snapshotStatus().active == SnapshotSlot::B);
+    REQUIRE_FALSE(h.processor.snapshotStatus().differs);
+
+    // The edit was not stored into A, so toggling back gives A's 40 cm sound, and both slots are still filled.
+    const SnapshotReply second = h.processor.toggleSnapshot();
+    REQUIRE(second.ok);
+    REQUIRE(second.slot == SnapshotSlot::A);
+    REQUIRE(rawValue(h.processor, "width") == Catch::Approx(40.0f));
+    const SnapshotStatus status = h.processor.snapshotStatus();
+    REQUIRE(status.filled[slotIndex(SnapshotSlot::A)]);
+    REQUIRE(status.filled[slotIndex(SnapshotSlot::B)]);
+}
+
+TEST_CASE("plugin: the snapshot status names the active slot and whether the sound differs from it", "[plugin][snapshot]") {
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+    const SnapshotStatus empty = h.processor.snapshotStatus();
+    REQUIRE_FALSE(empty.active.has_value());
+    REQUIRE_FALSE(empty.filled[slotIndex(SnapshotSlot::A)]);
+    REQUIRE_FALSE(empty.filled[slotIndex(SnapshotSlot::B)]);
+    REQUIRE_FALSE(empty.differs);
+
+    REQUIRE(h.processor.storeSnapshot(SnapshotSlot::A).ok);  // the default sound
+    REQUIRE(h.processor.snapshotStatus().active == SnapshotSlot::A);
+    REQUIRE_FALSE(h.processor.snapshotStatus().differs);
+
+    setParameter(h.processor, "width", 40.0f);  // an edit: the sound differs from A
+    REQUIRE(h.processor.snapshotStatus().differs);
+
+    REQUIRE(h.processor.storeSnapshot(SnapshotSlot::B).ok);  // B holds the 40 cm sound and becomes active
+    REQUIRE(h.processor.snapshotStatus().active == SnapshotSlot::B);
+    REQUIRE_FALSE(h.processor.snapshotStatus().differs);
+
+    REQUIRE(h.processor.recallSnapshot(SnapshotSlot::A).ok);  // the default sound again
+    REQUIRE(h.processor.snapshotStatus().active == SnapshotSlot::A);
+    REQUIRE_FALSE(h.processor.snapshotStatus().differs);
+
+    setParameter(h.processor, "width", 30.0f);  // differs from A, which is the active slot
+    REQUIRE(h.processor.snapshotStatus().differs);
+    REQUIRE(h.processor.snapshotStatus().filled[slotIndex(SnapshotSlot::B)]);
+}
+
+TEST_CASE("plugin: the snapshots event follows a store, a recall and an edit", "[plugin][snapshot]") {
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+
+    REQUIRE(h.processor.storeSnapshot(SnapshotSlot::A).ok);
+    std::vector<PendingEvent> events = h.processor.takePendingEvents();
+    const PendingEvent* snapshots = findEvent(events, "snapshots");
+    REQUIRE(snapshots != nullptr);
+    REQUIRE(snapshots->payload.getProperty(juce::Identifier("active"), juce::var()).toString() == "A");
+    REQUIRE_FALSE(static_cast<bool>(snapshots->payload.getProperty(juce::Identifier("differs"), juce::var())));
+
+    setParameter(h.processor, "width", 40.0f);
+    events = h.processor.takePendingEvents();
+    snapshots = findEvent(events, "snapshots");
+    REQUIRE(snapshots != nullptr);
+    REQUIRE(static_cast<bool>(snapshots->payload.getProperty(juce::Identifier("differs"), juce::var())));
+
+    // With nothing changed since, no snapshots event is due.
+    const std::vector<PendingEvent> quiet = h.processor.takePendingEvents();
+    REQUIRE(findEvent(quiet, "snapshots") == nullptr);
+
+    REQUIRE(h.processor.recallSnapshot(SnapshotSlot::A).ok);
+    events = h.processor.takePendingEvents();
+    snapshots = findEvent(events, "snapshots");
+    REQUIRE(snapshots != nullptr);
+    REQUIRE_FALSE(static_cast<bool>(snapshots->payload.getProperty(juce::Identifier("differs"), juce::var())));
+}
+
+TEST_CASE("plugin: a recall begins and ends one gesture per sound parameter, and none for mix, outputGain or bypass",
+          "[plugin][snapshot]") {
+    // Declared before the harness, so the counters outlive the listeners whatever happens below.
+    std::array<GestureCounter, kParamCount> counters{};
+    Harness h;
+    pumpUntil(h.processor, [&] { return h.processor.installedHash() == h.processor.currentRequest().hash; });
+    for (const auto& s : nonDefaultSettings()) setParameter(h.processor, s.id, s.value);
+    REQUIRE(h.processor.storeSnapshot(SnapshotSlot::A).ok);
+    resetSound(h.processor);
+
+    std::array<juce::RangedAudioParameter*, kParamCount> params{};
+    for (std::size_t i = 0; i < kParamCount; ++i) {
+        params[i] = h.processor.parameters().getParameter(kParamIds[i]);
+        REQUIRE(params[i] != nullptr);
+        params[i]->addListener(&counters[i]);
+    }
+    const SnapshotReply reply = h.processor.recallSnapshot(SnapshotSlot::A);
+    for (std::size_t i = 0; i < kParamCount; ++i) params[i]->removeListener(&counters[i]);
+
+    REQUIRE(reply.ok);
+    for (const ParamIndex i : kSnapshotParams) {
+        INFO(kParamIds[indexOf(i)]);
+        REQUIRE(counters[indexOf(i)].starts == 1);
+        REQUIRE(counters[indexOf(i)].ends == 1);
+    }
+    for (const ParamIndex i : {ParamIndex::mix, ParamIndex::outputGain, ParamIndex::bypass}) {
+        INFO(kParamIds[indexOf(i)]);
+        REQUIRE(counters[indexOf(i)].starts == 0);
+    }
 }

@@ -237,4 +237,17 @@ juce::var statusPayload(const StatusInfo& status) {
     return juce::var(o.get());
 }
 
+juce::var snapshotsPayload(const SnapshotStatus& status) {
+    ObjectPtr filled = new juce::DynamicObject();
+    filled->setProperty("A", status.filled[slotIndex(SnapshotSlot::A)]);
+    filled->setProperty("B", status.filled[slotIndex(SnapshotSlot::B)]);
+
+    // A null active slot is JSON null, which the page reads as "no snapshot is active".
+    ObjectPtr o = new juce::DynamicObject();
+    o->setProperty("active", status.active ? juce::var(text(snapshotSlotName(*status.active))) : juce::var());
+    o->setProperty("filled", juce::var(filled.get()));
+    o->setProperty("differs", status.differs);
+    return juce::var(o.get());
+}
+
 }  // namespace bw::plugin

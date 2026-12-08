@@ -2,13 +2,16 @@
 // The JSON payloads of the four events the editor sends to the web UI (PARAMS.md §4): diagnostics, ir, geometry and
 // status. Pure functions over physics results and configs, so they are tested without a browser. The units leave this
 // file as the web expects them: metres, litres, milliseconds and degrees.
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <juce_core/juce_core.h>
 
+#include "ExtraState.hpp"
 #include "boxwright/config/cabinet_config.hpp"
 #include "boxwright/engine.hpp"
 
@@ -39,5 +42,16 @@ juce::var geometryPayload(const bw::CabinetConfig& config);
 
 StatusInfo makeStatus(const bw::CabinetConfig& config, const std::vector<std::string>& errors, bool generating);
 juce::var statusPayload(const StatusInfo& status);
+
+// The snapshots event (PARAMS.md §5): the active slot, which slots hold a snapshot, and whether the sound differs from the
+// active snapshot. Filled and active always agree: an active slot is a filled one.
+struct SnapshotStatus {
+    std::optional<SnapshotSlot> active;
+    std::array<bool, kSnapshotSlotCount> filled{};  // indexed by slotIndex()
+    bool differs = false;
+};
+
+// { active: "A" | "B" | null, filled: { A: bool, B: bool }, differs: bool } (PARAMS.md §4).
+juce::var snapshotsPayload(const SnapshotStatus& status);
 
 }  // namespace bw::plugin

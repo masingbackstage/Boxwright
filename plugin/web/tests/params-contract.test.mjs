@@ -1,6 +1,7 @@
 // Contract tests: params.js and the UI sources against plugin/PARAMS.md, which is normative.
 //   Section 1 (the parameter table): IDs, types, numeric ranges, units and choice lists.
 //   Section 4 (the bridge): the event names and native function names, and the calls the UI and the mock make.
+//   Section 5 (A/B snapshots): the parameters a snapshot leaves out, as snapshot-model.js excludes them.
 // Run with: node --test tests/params-contract.test.mjs (Node 20, no browser).
 //
 // Not asserted, on purpose: section 1 says `ampOutputResistance` has a skew "so 0.1-2 is half the travel".
@@ -11,6 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { PARAMS } from "../params.js";
+import { SNAPSHOT_EXCLUDED_IDS } from "../snapshot-model.js";
 
 const WEB = new URL("../", import.meta.url);
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
@@ -115,13 +117,13 @@ test("bool parameters have no range in section 1", () => {
 });
 
 test("section 4 event and native names are the ones the UI uses and the mock implements", () => {
-  const bridge = section("## 4. UI bridge");
+  const bridge = section("## 4. UI bridge", "## 5. ");
   const [eventsPart, nativesPart] = bridge.split("Native functions JS");
   assert.ok(nativesPart, "section 4 native function table not found");
   const events = [...new Set(tableRows(eventsPart).map((r) => backticked(r[0])).filter(Boolean))].sort();
   const natives = [...new Set(tableRows(nativesPart).map((r) => backticked(r[0])).filter(Boolean))].sort();
-  assert.deepEqual(events, ["diagnostics", "geometry", "ir", "status"]);
-  assert.deepEqual(natives, ["exportIr", "requestState", "setMicPosition", "useTypicalSize"]);
+  assert.deepEqual(events, ["diagnostics", "geometry", "ir", "snapshots", "status"]);
+  assert.deepEqual(natives, ["exportIr", "recallSnapshot", "requestState", "setMicPosition", "storeSnapshot", "toggleSnapshot", "useTypicalSize"]);
 
   // The UI sources: every .js file in plugin/web (vendor/ is a directory and is skipped).
   const ui = readdirSync(WEB)
@@ -141,6 +143,14 @@ test("section 4 event and native names are the ones the UI uses and the mock imp
   for (const name of events) {
     assert.match(mock, new RegExp(`(emit|dispatch)\\("${name}"`), `mock.js sends ${name}`);
   }
+});
+
+test("section 5: the parameters a snapshot leaves out are the ones snapshot-model.js excludes", () => {
+  const text = section("## 5. A/B snapshots");
+  const excluded = tableRows(text).map((row) => backticked(row[0])).filter(Boolean).sort();
+  assert.deepEqual(excluded, [...SNAPSHOT_EXCLUDED_IDS].sort(), "excluded parameters in PARAMS.md section 5");
+  assert.equal(PARAM_ROWS.length - excluded.length, 31, "parameters a snapshot holds");
+  assert.match(text, /31 parameters/, "section 5 states the count");
 });
 
 test("the bridge uses the JUCE state helpers named in section 4", () => {

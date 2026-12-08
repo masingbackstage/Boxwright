@@ -44,6 +44,13 @@ struct ExportOptions {
     std::string format = "wav24";
 };
 
+// The outcome of a snapshot operation (PARAMS.md §4). For a toggle, `slot` is the slot it chose, whether or not it recalled it.
+struct SnapshotReply {
+    bool ok = false;
+    SnapshotSlot slot = SnapshotSlot::A;
+    std::string error;
+};
+
 class BoxwrightProcessor final : public juce::AudioProcessor, private juce::Timer {
 public:
     explicit BoxwrightProcessor(GeneratorFactory factory = {});
@@ -113,6 +120,15 @@ public:
     // Hash of the IR the audio side is playing (0 for silence).
     std::uint64_t installedHash() const noexcept { return channels_.installedHash(); }
 
+    // Message thread. A/B snapshots (PARAMS.md §5). Store copies the current sound into a slot and makes that slot active. Recall
+    // applies a stored sound as ordinary parameter changes, one gesture each, and asks for one IR, and makes its slot active.
+    // Toggle recalls the other slot. None of them stores anything implicitly, and a recall of an empty slot is refused.
+    SnapshotReply storeSnapshot(SnapshotSlot slot);
+    SnapshotReply recallSnapshot(SnapshotSlot slot);
+    SnapshotReply toggleSnapshot();
+    // The snapshot status now: the active slot, the filled slots, and whether the sound differs from the active snapshot.
+    SnapshotStatus snapshotStatus() const;
+
     static constexpr int kEventCheckIntervalMs = 20;
 
 private:
@@ -124,10 +140,18 @@ private:
     void updateStatus();
     void ensureOfflineIr();
     void setParametersAsGesture(std::initializer_list<std::pair<ParamIndex, float>> changes);
+    void setSnapshotValuesAsGesture(const SnapshotValues& values);
+    SnapshotValues currentSnapshotValues() const noexcept;
+    SnapshotStatus snapshotStatusLocked() const;  // stateMutex_ held
+    SnapshotSlot toggleTargetLocked() const;      // stateMutex_ held
+    void updateSnapshotStatus();                  // takes stateMutex_; marks the snapshots event due when the status has moved
 
     GeneratorFactory factory_;
     juce::AudioProcessorValueTreeState apvts_;
     RawParams raw_{};  // the parameters' atomics, looked up once: the audio thread never searches the tree
+    // The parameters themselves, for their normalised values (a snapshot holds those). Set once, in the constructor.
+    std::array<juce::RangedAudioParameter*, kParamCount> parameters_{};
+    SnapshotValues snapshotDefaults_{};  // the normalised defaults of the snapshot parameters, set once in the constructor
 
     IrChannels channels_;         // realtime: fed by worker_
     IrChannels offlineChannels_;  // offline renders: fed synchronously by offlineWorker_
@@ -168,11 +192,14 @@ private:
     std::shared_ptr<const bw::IrResult> latest_;
     std::uint64_t latestGeneration_ = 0;
     double latestSampleRate_ = 0.0;
+    SnapshotBank bank_;            // the two slots and the active one: saved in the Extra node (PARAMS.md §2, §5)
+    SnapshotStatus snapshotStatus_;  // the status last reported; updateSnapshotStatus() compares against it
     struct Due {
         bool status = false;
         bool geometry = false;
         bool diagnostics = false;
         bool ir = false;
+        bool snapshots = false;
     };
     Due due_;
 };
