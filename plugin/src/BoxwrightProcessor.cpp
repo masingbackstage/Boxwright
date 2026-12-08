@@ -68,7 +68,18 @@ BoxwrightProcessor::BoxwrightProcessor(GeneratorFactory factory)
         snapshotDefaults_[k] = p != nullptr ? p->getDefaultValue() : 0.0f;
     }
 
-    presets_ = bw::presets::builtinCabinets();  // the program list: fixed from here on
+    // The program list, fixed from here on. Program 0 is the default configuration: a host reports program 0 before any
+    // preset is loaded and may set it again when it restores a project, so program 0 must be a sound that the guard in
+    // setCurrentProgram can safely skip. The built-in cabinets follow from index 1 (PARAMS.md §4).
+    {
+        bw::presets::CabinetPreset initial;
+        initial.id = "default";
+        initial.name = "Default (1x12 closed, generic / approximated)";
+        initial.provenance = "bw::presets::defaultConfig()";
+        initial.config = bw::presets::defaultConfig();
+        presets_.push_back(std::move(initial));
+        for (auto& preset : bw::presets::builtinCabinets()) presets_.push_back(std::move(preset));
+    }
 
     // One worker for realtime, one synchronous for offline renders. Each owns its generator, because an IrEngine is not
     // thread-safe (one instance per owner).

@@ -157,6 +157,13 @@ TEST_CASE("FFT size rules: initial is pow2 >= 4N, max is pow2 >= 16N (MODEL sec.
     CHECK(maxFftSize(1024) == 16384);
     CHECK(maxFftSize(2048) == 32768);
     CHECK(maxFftSize(1500) == 32768);  // 16·1500 = 24000 rounds up to 32768
+    // The rate-aware cap keeps the time span of 16·N_out samples at 48 kHz.
+    CHECK(maxFftSize(2048, 44100.0) == 32768);
+    CHECK(maxFftSize(2048, 48000.0) == 32768);
+    CHECK(maxFftSize(2048, 88200.0) == 65536);
+    CHECK(maxFftSize(2048, 96000.0) == 65536);
+    CHECK(maxFftSize(2048, 192000.0) == 131072);
+    CHECK(maxFftSize(1024, 2.0 * bw::constants::kAliasingCapReferenceRateHz) == 2 * maxFftSize(1024));  // mirror agrees
     CHECK_THROWS_AS(initialFftSize(0), std::invalid_argument);
     CHECK_THROWS_AS(maxFftSize(-4), std::invalid_argument);
 }

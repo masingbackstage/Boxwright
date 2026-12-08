@@ -44,6 +44,9 @@ SynthResult synthesize(const std::vector<cplx>& H, int nfft, const SynthOptions&
 int initialFftSize(int irLength);
 // Max nfft allowed by the aliasing loop (16·irLength rounded to power of two).
 int maxFftSize(int irLength);
+// Max nfft at a sample rate: the larger of 16·irLength and the nfft that spans the same time as 16·irLength samples at
+// kAliasingCapReferenceRateHz (MODEL §11.4). How long a box rings is set in seconds, so the cap is a time span.
+int maxFftSize(int irLength, double sampleRate);
 
 // ITU-R BS.1770 K-weighting magnitude² at frequency f (for loudness normalization; scalar use only).
 double kWeightingPower(double f, double sampleRate);

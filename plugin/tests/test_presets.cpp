@@ -42,7 +42,17 @@ struct Harness {
     Harness() { processor.prepareToPlay(48000.0, 512); }
 };
 
-std::vector<bw::presets::CabinetPreset> cabinets() { return bw::presets::builtinCabinets(); }
+// The processor's program list: the default configuration at 0, then the built-in cabinets (BoxwrightProcessor constructor).
+std::vector<bw::presets::CabinetPreset> cabinets() {
+    std::vector<bw::presets::CabinetPreset> list;
+    bw::presets::CabinetPreset initial;
+    initial.id = "default";
+    initial.name = "Default (1x12 closed, generic / approximated)";
+    initial.config = bw::presets::defaultConfig();
+    list.push_back(std::move(initial));
+    for (auto& preset : bw::presets::builtinCabinets()) list.push_back(std::move(preset));
+    return list;
+}
 
 // Runs audio blocks and drains the builds until `done` holds. The audio side installs a queued IR only inside processBlock.
 void pumpUntil(BoxwrightProcessor& processor, const std::function<bool()>& done) {
@@ -147,12 +157,12 @@ struct GestureCounter final : juce::AudioProcessorParameter::Listener {
 TEST_CASE("plugin: the program list is the built-in cabinet presets, named as they are", "[plugin][preset]") {
     Harness h;
     const std::vector<bw::presets::CabinetPreset> presets = cabinets();
-    REQUIRE(h.processor.getNumPrograms() == 7);
+    REQUIRE(h.processor.getNumPrograms() == 8);
     for (std::size_t i = 0; i < presets.size(); ++i) {
         INFO(presets[i].id);
         CHECK(h.processor.getProgramName(static_cast<int>(i)) == juce::String(presets[i].name));
     }
-    CHECK(h.processor.getProgramName(7).isEmpty());
+    CHECK(h.processor.getProgramName(8).isEmpty());
     CHECK(h.processor.getProgramName(-1).isEmpty());
 }
 
@@ -293,11 +303,11 @@ TEST_CASE("plugin: a refused program index changes nothing", "[plugin][preset]")
     const std::size_t builds = h.log->count();
 
     CHECK_FALSE(h.processor.loadPreset(-1).ok);
-    const PresetReply high = h.processor.loadPreset(7);
+    const PresetReply high = h.processor.loadPreset(8);
     CHECK_FALSE(high.ok);
-    CHECK(high.index == 7);
+    CHECK(high.index == 8);
     CHECK_FALSE(high.error.empty());
-    h.processor.setCurrentProgram(7);
+    h.processor.setCurrentProgram(8);
     h.processor.setCurrentProgram(-1);
 
     CHECK(rawValue(h.processor, "depth") == depth);
@@ -346,7 +356,7 @@ TEST_CASE("plugin: a preset load resets the environment and keeps the custom spe
     CHECK(h.processor.currentRequest().config.speaker.id == "custom-test-speaker");
 }
 
-TEST_CASE("plugin: the presets event lists the seven programs and the loaded index", "[plugin][preset]") {
+TEST_CASE("plugin: the presets event lists the eight programs and the loaded index", "[plugin][preset]") {
     Harness h;
     REQUIRE(h.processor.loadPreset(2).ok);
     const std::vector<PendingEvent> events = h.processor.takePendingEvents();
@@ -357,7 +367,7 @@ TEST_CASE("plugin: the presets event lists the seven programs and the loaded ind
     const juce::var list = presets->payload.getProperty(juce::Identifier("presets"), juce::var());
     const juce::Array<juce::var>* items = list.getArray();
     REQUIRE(items != nullptr);
-    REQUIRE(items->size() == 7);
+    REQUIRE(items->size() == 8);
     const std::vector<bw::presets::CabinetPreset> expected = cabinets();
     for (std::size_t i = 0; i < expected.size(); ++i) {
         INFO(expected[i].id);

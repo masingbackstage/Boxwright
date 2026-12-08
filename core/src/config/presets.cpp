@@ -108,9 +108,8 @@ MicModel largeDiaphragmCondenserMic() {
     m.name = "Large-diaphragm condenser, generic";
     m.pattern = 0.5;          // cardioid
     m.capsuleRadius = 0.013;  // about 13 mm: a 1 inch class capsule
-    // MODEL §10 says a condenser's diaphragm resonance lies above the band. For a capsule this large the usual response
-    // has its presence peak inside the top octave of the band, so this preset puts the peak at 12 kHz. That is a
-    // deliberate deviation from the sentence, and the change report lists it.
+    // MODEL §10: a large diaphragm has more mass for its tension than a small one, so its resonance falls in the top
+    // octave of the band, where it is the presence peak. Generic value, not measured on a named microphone.
     m.resonanceHz = 12000.0;
     m.resonanceQ = 1.0;
     m.resonanceGainDb = 3.0;

@@ -22,6 +22,9 @@ namespace {
 // test/synth/test_synth_constants.cpp fails if the two drift apart.
 constexpr double kTrimGuardAt48k = 16.0;
 constexpr double kReferenceRate = 48000.0;
+// MODEL §11.4: the aliasing loop's nfft cap spans 16·N_out samples at this rate. Mirrors
+// constants::kAliasingCapReferenceRateHz; tests/synth/test_synth.cpp checks the two agree.
+constexpr double kAliasingCapReferenceRate = 48000.0;
 
 // MODEL §11.4: tail energy above −80 dB re total means N_fft must be doubled. Mirrors
 // constants::kAliasingTailThresholdDb (checked by the same test).
@@ -155,6 +158,14 @@ int initialFftSize(int irLength) {
 int maxFftSize(int irLength) {
     if (irLength < 1) throw std::invalid_argument("maxFftSize: irLength must be >= 1");
     return powerOfTwoAtLeast(16LL * irLength);  // MODEL §11.4
+}
+
+int maxFftSize(int irLength, double sampleRate) {
+    if (irLength < 1) throw std::invalid_argument("maxFftSize: irLength must be >= 1");
+    if (!(sampleRate > 0.0)) throw std::invalid_argument("maxFftSize: sampleRate must be positive");
+    const double samples = 16.0 * static_cast<double>(irLength) * sampleRate / kAliasingCapReferenceRate;
+    const long long atRate = static_cast<long long>(std::ceil(samples));
+    return powerOfTwoAtLeast(std::max(16LL * irLength, atRate));  // MODEL §11.4
 }
 
 double kWeightingPower(double f, double sampleRate) {

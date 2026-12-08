@@ -383,7 +383,7 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
 
     // ---------------- grid loop (aliasing control, MODEL §11.4) ----------------
     int nfft = synth::initialFftSize(spec.irLength);
-    const int nfftMax = synth::maxFftSize(spec.irLength);
+    const int nfftMax = synth::maxFftSize(spec.irLength, fs);
     std::vector<cplx> H;
     synth::SynthResult sres;
     double bulkDelay = 0;

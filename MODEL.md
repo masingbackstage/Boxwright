@@ -383,7 +383,7 @@ $$s(\omega) = S_{cap}(\omega)\left[\alpha\,\bar p + (1-\alpha)\,\bar g\right],\q
 
 - $\alpha\in[0,1]$: polar pattern (1 = omni, 0.5 = cardioid, 0 = figure-8). For a plane wave this gives the textbook $\alpha+(1-\alpha)\cos\theta$; for spherical/near fields it gives the distance-dependent proximity effect automatically.
 - Bars: averaging over the diaphragm (disk of radius $r_{cap}$, 7-point quadrature), so a large diaphragm loses HF off axis and in strongly non-uniform near fields — this falls out of evaluating the field at 7 points.
-- $S_{cap}(\omega)$: capsule transducer response, a mechanical model of the diaphragm (2nd-order diaphragm resonance $f_d, Q_d$ with peak height $G_d$, a 2nd-order LF corner $f_{lo}$ and a 2nd-order HF rolloff, all applied to the whole capsule output $\alpha\bar p+(1-\alpha)\bar g$; for condensers the resonance is above the band): this is the *microphone's* frequency response, not a cabinet-dependent filter. Presets: "Dynamic cardioid (57-style), generic", "Ribbon figure-8, generic", "Small-diaphragm condenser, generic". Labelled generic in the UI.
+- $S_{cap}(\omega)$: capsule transducer response, a mechanical model of the diaphragm (2nd-order diaphragm resonance $f_d, Q_d$ with peak height $G_d$, a 2nd-order LF corner $f_{lo}$ and a 2nd-order HF rolloff, all applied to the whole capsule output $\alpha\bar p+(1-\alpha)\bar g$; for small-diaphragm condensers the resonance is at the top of the band or above it; a large (≈ 1") diaphragm, with more mass for its tension, has it in the top octave, where it is the familiar presence peak): this is the *microphone's* frequency response, not a cabinet-dependent filter. Presets: "Dynamic cardioid (57-style), generic", "Ribbon figure-8, generic", "Small-diaphragm condenser, generic", "Large-diaphragm condenser, generic", "421-style dynamic cardioid, generic". Labelled generic in the UI.
 
 Mic placement parameters: speaker index, $x/y$ offset from cone centre, distance $d$ along the baffle normal from the chosen **reference plane** (dust-cap apex, cone rim / aperture plane, or grille/baffle front plane — shown in the UI), tilt angle and tilt azimuth (default: tilted toward cone centre).
 
@@ -411,7 +411,7 @@ $t_0$ = the shortest acoustic path from any radiating point to the mic divided b
 
 $h = h_{long}[0..N_{out})$ with a half-Hann fade over the last $\min(N_{out}/8, 512)$ samples.
 
-Aliasing check: tail energy $E_{tail} = \sum_{n=N_{fft}/2}^{N_{fft}-1}h_{long}^2$ relative to total. If $> -80$ dB (lightly damped modes in a low-loss box), $N_{fft}$ is doubled (up to $16N_{out}$) and the solve repeated. The diagnostics report the final $N_{fft}$ and the residual. Energy beyond $N_{out}$ that is cut by truncation is also reported (the user picked the IR length).
+Aliasing check: tail energy $E_{tail} = \sum_{n=N_{fft}/2}^{N_{fft}-1}h_{long}^2$ relative to total. If $> -80$ dB (lightly damped modes in a low-loss box), $N_{fft}$ is doubled (up to $\max(16N_{out},\;16N_{out}f_s/48\text{ kHz})$, rounded up to a power of two: the cap is the time span of $16N_{out}$ samples at 48 kHz, because a box rings for a time, not a number of samples) and the solve repeated. The diagnostics report the final $N_{fft}$ and the residual. Energy beyond $N_{out}$ that is cut by truncation is also reported (the user picked the IR length).
 
 ### 11.5 Determinism
 

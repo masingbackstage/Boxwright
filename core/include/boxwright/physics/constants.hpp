@@ -51,6 +51,9 @@ inline constexpr double kTrimGuardSamplesAt48k = 16.0;
 inline constexpr double kOutputReferenceGain = 0.01;
 // Aliasing threshold: tail energy in second half of the long IR, re total (MODEL §11.4).
 inline constexpr double kAliasingTailThresholdDb = -80.0;
+// Reference rate of the aliasing loop's nfft cap (MODEL §11.4): the cap spans 16·N_out samples at this rate, i.e. the
+// same time window at every sample rate (a box rings for a time, not a number of samples). 48 kHz: the plugin default.
+inline constexpr double kAliasingCapReferenceRateHz = 48000.0;
 // Fixed sampling-chain anti-alias response (MODEL §11.2): unity up to f_a = max(kAntiAliasMinPassbandHz,
 // kAntiAliasPassbandFraction·f_N), raised-cosine to zero at Nyquist f_N, zero phase. Models the linear-phase
 // decimation filter every measured IR passes through: delta-sigma ADC filters pass to ≈ 0.4535·fs ≈ 0.907·f_N

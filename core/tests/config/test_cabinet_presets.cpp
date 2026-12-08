@@ -1,8 +1,8 @@
 // Built-in cabinet presets (presets.hpp, presets/cabinets/): each one validates, loads from its JSON file, round-trips
 // through JSON, and is checked against MODEL §16 test 6 at the four rates. The test 6 cases apply the criteria of
-// test_engine_validation.cpp to every preset, with the same baffle-plane mic at 1 m and the bulk delay kept. Six of the
-// seven presets do not pass test 6 as written. Each of those cases is tagged [!shouldfail], with the measured numbers in
-// the comment above it, so the run records the discrepancy without loosening the criteria. A case that starts to pass is
+// test_engine_validation.cpp to every preset, with the same baffle-plane mic at 1 m and the bulk delay kept. The three
+// open and half-open presets fail it (MODEL §15 item 13) and are tagged [!shouldfail], with the measured numbers in the
+// comment above them, so the run records the discrepancy without loosening the criteria. A case that starts to pass is
 // reported as a failure: then drop its tag.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -220,26 +220,18 @@ TEST_CASE("test 6: generic-2x12-half-open-combo (known failure, MODEL 15 item 13
     checkTest6(presetById("generic-2x12-half-open-combo"));
 }
 
-// The closed 2x12 and 4x12 boxes pass the pre-onset and the bit-identity criteria at every rate. Only the tail residual fails, at
-// 88.2 and 96 kHz. The residual is the aliasing check of MODEL §11.4: the energy in the second half of the FFT buffer. The buffer
-// is capped at 16 N_out, which is 65536 for a 4096-sample IR, and every run below used that cap. At 88.2 and 96 kHz the buffer
-// covers 0.37 to 0.74 s, and the residual stays above -80 dB. At 44.1 and 48 kHz it covers 0.74 to 1.49 s, and the residual is
-// below -80 dB. Whether the cap or the decay of the boxes is the limit is not established.
-//   generic-2x12-closed:           pre-onset -83.1 / -81.7 / -74.9 / -74.0 dB (pass); tail residual -94.3 / -94.1 / -76.1 / -72.4 dB
-//   generic-4x12-closed:           pre-onset -81.6 / -80.3 / -73.8 / -72.8 dB (pass); tail residual -93.5 / -91.4 / -65.3 / -63.6 dB
-//   generic-4x12-oversized-closed: pre-onset -81.4 / -80.1 / -73.6 / -72.6 dB (pass); tail residual -93.5 / -90.5 / -63.6 / -58.8 dB
-TEST_CASE("test 6: generic-2x12-closed (known failure, tail residual at 88.2 and 96 kHz)",
-          "[validation][test6][cabinet][!shouldfail]") {
+// The closed 2x12 and 4x12 boxes ring for longer than a buffer of 16 N_out samples spans at 88.2 and 96 kHz. With the cap of
+// MODEL §11.4 in samples, their tail residual was -76 to -59 dB there (-91 to -94 dB at 44.1 and 48 kHz). The cap is now a time
+// span (16 N_out samples at 48 kHz), and the residual is -91 to -94 dB at all four rates.
+TEST_CASE("test 6: generic-2x12-closed", "[validation][test6][cabinet]") {
     checkTest6(presetById("generic-2x12-closed"));
 }
 
-TEST_CASE("test 6: generic-4x12-closed (known failure, tail residual at 88.2 and 96 kHz)",
-          "[validation][test6][cabinet][!shouldfail]") {
+TEST_CASE("test 6: generic-4x12-closed", "[validation][test6][cabinet]") {
     checkTest6(presetById("generic-4x12-closed"));
 }
 
-TEST_CASE("test 6: generic-4x12-oversized-closed (known failure, tail residual at 88.2 and 96 kHz)",
-          "[validation][test6][cabinet][!shouldfail]") {
+TEST_CASE("test 6: generic-4x12-oversized-closed", "[validation][test6][cabinet]") {
     checkTest6(presetById("generic-4x12-oversized-closed"));
 }
 
