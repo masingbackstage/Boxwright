@@ -6,8 +6,10 @@
 
 namespace bw::plugin {
 
-// PARAMS.md §2. Version 2 adds the A/B snapshots (§5); versions 0 and 1 load with both slots empty.
-inline constexpr int kStateVersion = 2;
+// PARAMS.md §2. Version 2 adds the A/B snapshots (§5); versions 0 and 1 load with both slots empty. Version 3 adds the slanted
+// layout, the panel parameters and the program index. A state or snapshot from version 2 or before has none of the version 3
+// parameters, and they load at their defaults (addedInStateVersion).
+inline constexpr int kStateVersion = 3;
 
 #define BW_PLUGIN_PARAMETERS(X)                       \
     X(layout, "layout")                               \
@@ -43,7 +45,12 @@ inline constexpr int kStateVersion = 2;
     X(trimDelay, "trimDelay")                         \
     X(outputGain, "outputGain")                       \
     X(mix, "mix")                                     \
-    X(bypass, "bypass")
+    X(bypass, "bypass")                               \
+    X(slantAngle, "slantAngle")                       \
+    X(enablePanels, "enablePanels")                   \
+    X(panelMaterial, "panelMaterial")                 \
+    X(tolex, "tolex")                                 \
+    X(panelBoundary, "panelBoundary")
 
 enum class ParamIndex : std::size_t {
 #define BW_PLUGIN_PARAM_ENUM(name, id) name,
@@ -60,13 +67,13 @@ inline constexpr const char* kParamIds[] = {
 
 inline constexpr std::size_t kParamCount = static_cast<std::size_t>(ParamIndex::count);
 static_assert(sizeof(kParamIds) / sizeof(kParamIds[0]) == kParamCount, "one ID per ParamIndex");
-static_assert(kParamCount == 34, "PARAMS.md §1 lists 34 automatable parameters");
+static_assert(kParamCount == 39, "PARAMS.md §1 lists 39 automatable parameters");
 
 inline constexpr std::size_t indexOf(ParamIndex i) noexcept { return static_cast<std::size_t>(i); }
 
 // The parameters an A/B snapshot holds (PARAMS.md §5): every parameter but mix, outputGain and bypass, which the page sets
 // by hand and which are not part of the sound. The order is the order of the snapshot values (ExtraState.hpp).
-inline constexpr std::size_t kSnapshotParamCount = 31;
+inline constexpr std::size_t kSnapshotParamCount = 36;
 inline constexpr std::array<ParamIndex, kSnapshotParamCount> kSnapshotParams{{
     ParamIndex::layout,         ParamIndex::width,         ParamIndex::height,        ParamIndex::depth,
     ParamIndex::wallThickness,  ParamIndex::baffleThickness, ParamIndex::backThickness, ParamIndex::backType,
@@ -76,6 +83,8 @@ inline constexpr std::array<ParamIndex, kSnapshotParamCount> kSnapshotParams{{
     ParamIndex::mic,            ParamIndex::micSpeaker,    ParamIndex::micOffsetX,    ParamIndex::micOffsetY,
     ParamIndex::micDistance,    ParamIndex::micReference,  ParamIndex::micTilt,       ParamIndex::micTiltAzimuth,
     ParamIndex::irLength,       ParamIndex::normalization, ParamIndex::trimDelay,
+    ParamIndex::slantAngle,     ParamIndex::enablePanels,  ParamIndex::panelMaterial, ParamIndex::tolex,
+    ParamIndex::panelBoundary,
 }};
 
 constexpr bool isSnapshotParameter(ParamIndex i) noexcept {
@@ -86,7 +95,7 @@ constexpr bool isSnapshotParameter(ParamIndex i) noexcept {
 }
 
 // Every parameter is in the list unless it is one of the three excluded ones, and the list has no repeats. A repeat would leave
-// some parameter out and fail this check, since the list holds exactly the 31 that are left.
+// some parameter out and fail this check, since the list holds exactly the 36 that are left.
 constexpr bool snapshotListIsComplete() noexcept {
     for (std::size_t i = 0; i < kParamCount; ++i) {
         const auto p = static_cast<ParamIndex>(i);
@@ -97,6 +106,21 @@ constexpr bool snapshotListIsComplete() noexcept {
 }
 static_assert(snapshotListIsComplete(), "kSnapshotParams holds every parameter but mix, outputGain and bypass (PARAMS.md §5)");
 
+// The state version that added a parameter (PARAMS.md §2). A state or snapshot written before that version has no entry for it, so
+// the parameter loads at its default. The parameters of versions 0 and 1 are all the others.
+constexpr int addedInStateVersion(ParamIndex i) noexcept {
+    switch (i) {
+    case ParamIndex::slantAngle:
+    case ParamIndex::enablePanels:
+    case ParamIndex::panelMaterial:
+    case ParamIndex::tolex:
+    case ParamIndex::panelBoundary:
+        return 3;
+    default:
+        return 1;
+    }
+}
+
 // The web control each parameter is bound to (PARAMS.md §4): floats are sliders, choices are combo boxes, bools are toggles.
 // The editor builds its relays from this table, and the tests check it against the parameter types the layout creates.
 enum class ControlKind { Slider, ComboBox, Toggle };
@@ -106,6 +130,8 @@ constexpr ControlKind controlKindFor(ParamIndex i) noexcept {
     case ParamIndex::grilleCloth:
     case ParamIndex::trimDelay:
     case ParamIndex::bypass:
+    case ParamIndex::enablePanels:
+    case ParamIndex::tolex:
         return ControlKind::Toggle;
     case ParamIndex::layout:
     case ParamIndex::backType:
@@ -118,6 +144,8 @@ constexpr ControlKind controlKindFor(ParamIndex i) noexcept {
     case ParamIndex::micReference:
     case ParamIndex::normalization:
     case ParamIndex::irLength:
+    case ParamIndex::panelMaterial:
+    case ParamIndex::panelBoundary:
         return ControlKind::ComboBox;
     default:
         return ControlKind::Slider;  // every other parameter is a float

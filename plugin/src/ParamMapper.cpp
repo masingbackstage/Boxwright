@@ -9,6 +9,7 @@
 
 #include "boxwright/config/layouts.hpp"
 #include "boxwright/config/presets.hpp"
+#include "boxwright/physics/materials.hpp"
 
 namespace bw::plugin {
 namespace {
@@ -60,6 +61,16 @@ bw::Normalization normalizationFromIndex(int i) noexcept {
     }
 }
 
+// The panel material ID at a choice index, clamped to the core's list (PARAMS.md §1).
+std::string panelMaterialIdFromIndex(int i) {
+    const auto& materials = bw::panelMaterials();
+    return materials[static_cast<std::size_t>(clampIndex(i, 0, static_cast<int>(materials.size()) - 1))].id;
+}
+
+bw::PanelBoundary panelBoundaryFromIndex(int i) noexcept {
+    return i == 1 ? bw::PanelBoundary::Clamped : bw::PanelBoundary::SimplySupported;
+}
+
 template <typename T>
 void appendAll(std::vector<T>& to, const std::vector<T>& from) {
     to.insert(to.end(), from.begin(), from.end());
@@ -80,6 +91,7 @@ int layoutIndexOf(bw::Layout layout) noexcept {
     case bw::Layout::L4x12: return 2;
     case bw::Layout::L4x12Oversized: return 3;
     case bw::Layout::Custom: return 4;
+    case bw::Layout::L4x12Slant: return 5;
     default: return 0;
     }
 }
@@ -122,6 +134,19 @@ int speakerIndexOf(const bw::SpeakerPreset& speaker) {
     return static_cast<int>(speakers.size());
 }
 
+// The index of a panel material among the core's, or 0 (birch plywood, the default) for an ID the core does not hold.
+int panelMaterialIndexOf(const std::string& id) {
+    const auto& materials = bw::panelMaterials();
+    for (std::size_t i = 0; i < materials.size(); ++i) {
+        if (materials[i].id == id) return static_cast<int>(i);
+    }
+    return 0;
+}
+
+int panelBoundaryIndexOf(bw::PanelBoundary boundary) noexcept {
+    return boundary == bw::PanelBoundary::Clamped ? 1 : 0;
+}
+
 }  // namespace
 
 ParamValues readParamValues(const RawParams& raw) noexcept {
@@ -160,6 +185,11 @@ ParamValues readParamValues(const RawParams& raw) noexcept {
     v.outputGainDb = rawValue(raw, ParamIndex::outputGain);
     v.mixPct = rawValue(raw, ParamIndex::mix);
     v.bypass = boolValue(raw, ParamIndex::bypass);
+    v.slantAngleDeg = rawValue(raw, ParamIndex::slantAngle);
+    v.enablePanels = boolValue(raw, ParamIndex::enablePanels);
+    v.panelMaterial = choiceValue(raw, ParamIndex::panelMaterial);
+    v.tolex = boolValue(raw, ParamIndex::tolex);
+    v.panelBoundary = choiceValue(raw, ParamIndex::panelBoundary);
     return v;
 }
 
@@ -190,6 +220,11 @@ ParamValues paramValuesFromConfig(const bw::CabinetConfig& config) {
     v.speaker = speakerIndexOf(config.speaker);
     v.wiring = wiringIndexOf(config.wiring.kind);
     v.ampOutputResistance = static_cast<float>(config.amp.outputResistance);
+    v.slantAngleDeg = static_cast<float>(cab.slantAngleDeg);
+    v.enablePanels = config.model.enablePanels;
+    v.panelMaterial = panelMaterialIndexOf(cab.materialId);
+    v.tolex = cab.tolex;
+    v.panelBoundary = panelBoundaryIndexOf(cab.panelBoundary);
     return v;
 }
 
@@ -215,6 +250,11 @@ std::vector<std::pair<ParamIndex, float>> cabinetPresetChanges(const ParamValues
         {ParamIndex::speaker, static_cast<float>(v.speaker)},
         {ParamIndex::wiring, static_cast<float>(v.wiring)},
         {ParamIndex::ampOutputResistance, v.ampOutputResistance},
+        {ParamIndex::slantAngle, v.slantAngleDeg},
+        {ParamIndex::enablePanels, v.enablePanels ? 1.0f : 0.0f},
+        {ParamIndex::panelMaterial, static_cast<float>(v.panelMaterial)},
+        {ParamIndex::tolex, v.tolex ? 1.0f : 0.0f},
+        {ParamIndex::panelBoundary, static_cast<float>(v.panelBoundary)},
     };
 }
 
@@ -235,6 +275,15 @@ MappedConfig mapToConfig(const ParamValues& p, const ParsedExtra& extra) {
     cab.liningCoverage = p.liningCoveragePct * kFractionPerPercent;
     cab.fillFraction = p.fillFractionPct * kFractionPerPercent;
     cab.grilleCloth = p.grilleCloth;
+
+    // The slant angle belongs to the slanted layout. The core rejects a nonzero angle on any other layout, so the angle is sent only
+    // with that layout and is zero otherwise (PARAMS.md §1). The UI says so beside the control.
+    cab.slantAngleDeg = cab.layout == bw::Layout::L4x12Slant ? static_cast<double>(p.slantAngleDeg) : 0.0;
+
+    // Panels (MODEL §9): the material is one of the core's panelMaterials(), by index; tolex and the boundary are as set.
+    cab.materialId = panelMaterialIdFromIndex(p.panelMaterial);
+    cab.tolex = p.tolex;
+    cab.panelBoundary = panelBoundaryFromIndex(p.panelBoundary);
 
     // Half-open back (MODEL §5.5, bw::validate): the opening spans the full internal width and openingHeight of the
     // internal back height. Its top edge is the top of the internal back, so the centre sits half an opening below
@@ -280,6 +329,8 @@ MappedConfig mapToConfig(const ParamValues& p, const ParsedExtra& extra) {
     c.output.trimBulkDelay = p.trimDelay;
     c.environment = extra.environment;
     c.model = extra.model;
+    // The panel parameter wins over the modelOptionsJson value, which is read first (PARAMS.md §1, §2).
+    c.model.enablePanels = p.enablePanels;
     appendAll(out.errors, extra.settingsErrors);
 
     // Drivers: a Custom layout keeps the stored positions, which applyLayout then leaves alone. Every other layout is
@@ -315,11 +366,12 @@ RenderRequest makeRenderRequest(const ParamValues& values, const ParsedExtra& ex
 }
 
 bw::Layout layoutFromIndex(int index) noexcept {
-    switch (clampIndex(index, 0, 4)) {
+    switch (clampIndex(index, 0, 5)) {
     case 1: return bw::Layout::L2x12;
     case 2: return bw::Layout::L4x12;
     case 3: return bw::Layout::L4x12Oversized;
     case 4: return bw::Layout::Custom;
+    case 5: return bw::Layout::L4x12Slant;
     default: return bw::Layout::L1x12;
     }
 }
@@ -338,6 +390,12 @@ std::vector<std::string> speakerChoiceLabels() {
 std::vector<std::string> micChoiceLabels() {
     std::vector<std::string> labels;
     for (const auto& mic : bw::presets::builtinMics()) labels.push_back(mic.name);
+    return labels;
+}
+
+std::vector<std::string> panelMaterialChoiceLabels() {
+    std::vector<std::string> labels;
+    for (const auto& material : bw::panelMaterials()) labels.push_back(material.name);
     return labels;
 }
 

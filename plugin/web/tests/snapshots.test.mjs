@@ -20,7 +20,7 @@ const stateOf = ({ active = null, A = false, B = false, differs = false } = {}) 
 
 const specOf = (id) => PARAMS.find((spec) => spec.id === id);
 
-// The parameters a snapshot holds (31 of the 34), in PARAMS order.
+// The parameters a snapshot holds (36 of the 39), in PARAMS order.
 const snapshotParams = PARAMS.filter((spec) => !SNAPSHOT_EXCLUDED_IDS.includes(spec.id));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -166,7 +166,7 @@ test("mock: moving a parameter after a store reports differs, and recalling the 
   assert.equal(backend.debug.get("width"), width);
 });
 
-test("mock: recall restores all 31 snapshot parameters and leaves mix, outputGain and bypass alone", async () => {
+test("mock: recall restores all 36 snapshot parameters and leaves mix, outputGain and bypass alone", async () => {
   const { backend, call } = harness();
   await call("storeSnapshot", { slot: "A" }); // the defaults
   for (const spec of snapshotParams) backend.debug.set(spec.id, differentValue(spec));

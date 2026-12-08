@@ -68,7 +68,7 @@ std::size_t snapshotIndex(ParamIndex param) {
     return kSnapshotParamCount;  // not a sound parameter
 }
 
-// Thirty-one values that differ from each other and lie inside 0-1. Each is k/37 for a whole k, which no binary or decimal
+// Thirty-six values that differ from each other and lie inside 0-1. Each is k/37 for a whole k, which no binary or decimal
 // fraction holds exactly, so a round trip is checked to the last bit.
 SnapshotValues distinctValues() {
     SnapshotValues values{};
@@ -188,8 +188,8 @@ TEST_CASE("plugin: stored environment and model options reach the engine configu
     REQUIRE(config.model.maxCavityModes == 40);
 }
 
-TEST_CASE("plugin: a snapshot holds the 31 sound parameters and not mix, outputGain or bypass", "[plugin][snapshot]") {
-    REQUIRE(kSnapshotParamCount == 31);
+TEST_CASE("plugin: a snapshot holds the 36 sound parameters and not mix, outputGain or bypass", "[plugin][snapshot]") {
+    REQUIRE(kSnapshotParamCount == 36);
     REQUIRE(kParamCount == kSnapshotParamCount + 3);
     REQUIRE_FALSE(isSnapshotParameter(ParamIndex::mix));
     REQUIRE_FALSE(isSnapshotParameter(ParamIndex::outputGain));
@@ -443,4 +443,228 @@ TEST_CASE("plugin: a bad slot name, a repeated slot and an active slot with noth
     REQUIRE(back.slots[slotIndex(SnapshotSlot::B)]->extra.environmentJson.empty());  // the first B is the one kept
     REQUIRE_FALSE(back.active.has_value());
     REQUIRE(warnings.size() == 3);
+}
+
+namespace {
+
+// The parameters that stateVersion 3 added (PARAMS.md §2): the slanted layout's angle and the panel settings.
+const std::array<const char*, 5> kVersionThreeParams{{"slantAngle", "enablePanels", "panelMaterial", "tolex", "panelBoundary"}};
+
+// Removes the entries of the parameters in `ids` from `node` and from everything below it: the PARAM children of the parameter tree
+// and the Param children of the snapshots. What is left is a state as a version 2 build wrote it, which has none of them.
+void dropParameterEntries(juce::ValueTree& node, const std::array<const char*, 5>& ids) {
+    for (int i = node.getNumChildren() - 1; i >= 0; --i) {
+        juce::ValueTree child = node.getChild(i);
+        if (child.hasType("PARAM") || child.hasType(kSnapshotParamNodeType)) {
+            const juce::String id = child.getProperty("id").toString();
+            for (const char* name : ids) {
+                if (id == juce::String(name)) {
+                    node.removeChild(i, nullptr);
+                    break;
+                }
+            }
+        } else {
+            dropParameterEntries(child, ids);
+        }
+    }
+}
+
+// Whether the processor saves a program attribute in its Extra node (PARAMS.md §2).
+bool savesProgram(BoxwrightProcessor& processor) {
+    juce::MemoryBlock saved;
+    processor.getStateInformation(saved);
+    const std::unique_ptr<juce::XmlElement> xml(
+        juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize())));
+    REQUIRE(xml != nullptr);
+    const juce::XmlElement* extra = xml->getChildByName(kExtraNodeType);
+    REQUIRE(extra != nullptr);
+    return extra->hasAttribute("program");
+}
+
+}  // namespace
+
+TEST_CASE("plugin: a version 2 state loads its parameters, and the five version 3 ones take their defaults",
+          "[plugin][state][migration]") {
+    // Version 2 predates the slanted layout's angle and the panel settings (PARAMS.md §2), so its state and its snapshot have no
+    // entries for them.
+    auto source = makePrepared();
+    for (const auto& s : nonDefaultSettings()) setParameter(*source, s.id, s.value);
+    REQUIRE(source->storeSnapshot(SnapshotSlot::A).ok);
+    juce::MemoryBlock state;
+    source->getStateInformation(state);
+    const std::unique_ptr<juce::XmlElement> xml(
+        juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize())));
+    REQUIRE(xml != nullptr);
+    juce::ValueTree tree = juce::ValueTree::fromXml(*xml);
+    dropParameterEntries(tree, kVersionThreeParams);
+    juce::ValueTree extraNode = tree.getChildWithName(kExtraNodeType);
+    REQUIRE(extraNode.isValid());
+    extraNode.setProperty("stateVersion", 2, nullptr);
+    const juce::MemoryBlock old = toBlock(tree);
+
+    // The processor the old state loads into has the five away from their defaults, so the defaults are what it shows afterwards.
+    auto loaded = makePrepared();
+    setParameter(*loaded, "slantAngle", 30.0f);
+    setParameter(*loaded, "enablePanels", 1.0f);
+    setParameter(*loaded, "panelMaterial", 2.0f);
+    setParameter(*loaded, "tolex", 0.0f);
+    setParameter(*loaded, "panelBoundary", 1.0f);
+    loaded->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+
+    REQUIRE(rawValue(*loaded, "layout") == Catch::Approx(2.0f));
+    REQUIRE(rawValue(*loaded, "width") == Catch::Approx(76.0f));  // the parameters the state has load as stored
+    REQUIRE(rawValue(*loaded, "slantAngle") == 0.0f);
+    REQUIRE(rawValue(*loaded, "enablePanels") == 0.0f);
+    REQUIRE(rawValue(*loaded, "panelMaterial") == 0.0f);
+    REQUIRE(rawValue(*loaded, "tolex") == 1.0f);
+    REQUIRE(rawValue(*loaded, "panelBoundary") == 0.0f);
+
+    // The snapshot has no entries for them either, so recalling it sets them to their defaults and keeps the rest.
+    REQUIRE(loaded->snapshotStatus().filled[slotIndex(SnapshotSlot::A)]);
+    REQUIRE(loaded->recallSnapshot(SnapshotSlot::A).ok);
+    REQUIRE(rawValue(*loaded, "slantAngle") == 0.0f);
+    REQUIRE(rawValue(*loaded, "panelMaterial") == 0.0f);
+    REQUIRE(rawValue(*loaded, "width") == Catch::Approx(76.0f));
+
+    // A version 2 bank is not reported for them, since they are expected to be absent (readSnapshotBank).
+    std::vector<std::string> warnings;
+    const juce::ValueTree oldExtra = tree.getChildWithName(kExtraNodeType);
+    static_cast<void>(readSnapshotBank(oldExtra, SnapshotValues{}, warnings));
+    REQUIRE(warnings.empty());
+
+    // A state with no program attribute loads with no preset loaded, and saving it again writes none.
+    CHECK(loaded->getCurrentProgram() == 0);
+    CHECK_FALSE(savesProgram(*loaded));
+}
+
+TEST_CASE("plugin: a snapshot without the five version 3 parameters is reported only in a version 3 state",
+          "[plugin][snapshot][migration]") {
+    Snapshot stored;
+    stored.values = distinctValues();
+    SnapshotBank bank;
+    bank.slots[slotIndex(SnapshotSlot::A)] = stored;
+    bank.active = SnapshotSlot::A;
+    juce::ValueTree node = writeExtraTree(ExtraState{}, bank);
+    juce::ValueTree aNode = snapshotNode(node, "A");
+    REQUIRE(aNode.isValid());
+    for (const char* id : kVersionThreeParams) {
+        const juce::ValueTree param = paramNode(aNode, id);
+        REQUIRE(param.isValid());
+        aNode.removeChild(aNode.indexOf(param), nullptr);
+    }
+
+    node.setProperty("stateVersion", 2, nullptr);
+    std::vector<std::string> older;
+    const SnapshotBank olderBank = readSnapshotBank(node, SnapshotValues{}, older);
+    REQUIRE(older.empty());
+    REQUIRE(olderBank.slots[slotIndex(SnapshotSlot::A)].has_value());
+
+    node.setProperty("stateVersion", kStateVersion, nullptr);
+    std::vector<std::string> current;
+    const SnapshotBank currentBank = readSnapshotBank(node, SnapshotValues{}, current);
+    REQUIRE(current.size() == 1);  // one message for the snapshot, which counts the parameters missing
+    REQUIRE(current[0].find("5 parameter(s) missing") != std::string::npos);
+    REQUIRE(currentBank.slots[slotIndex(SnapshotSlot::A)].has_value());
+}
+
+TEST_CASE("plugin: a version 2 snapshot stores the layout on five choices, and it is read on the six-choice scale",
+          "[plugin][snapshot][migration]") {
+    // Version 2 divided the layout index by 4 (five choices). Version 3 has six choices, so the same index is divided by 5
+    // (PARAMS.md §5). Each version 2 value is read as the version 3 value of the same index.
+    struct Case {
+        const char* stored;  // what version 2 wrote
+        float expected;      // the version 3 value of the same index
+    };
+    const std::array<Case, 5> cases{{{"0", 0.0f}, {"0.25", 0.2f}, {"0.5", 0.4f}, {"0.75", 0.6f}, {"1", 0.8f}}};
+    const std::size_t layoutK = snapshotIndex(ParamIndex::layout);
+    REQUIRE(layoutK < kSnapshotParamCount);
+    for (const Case& c : cases) {
+        Snapshot stored;
+        stored.values = distinctValues();
+        SnapshotBank bank;
+        bank.slots[slotIndex(SnapshotSlot::A)] = stored;
+        juce::ValueTree node = writeExtraTree(ExtraState{}, bank);
+        juce::ValueTree layout = paramNode(snapshotNode(node, "A"), "layout");
+        REQUIRE(layout.isValid());
+        layout.setProperty("value", c.stored, nullptr);
+        node.setProperty("stateVersion", 2, nullptr);
+
+        std::vector<std::string> warnings;
+        const SnapshotBank read = readSnapshotBank(node, SnapshotValues{}, warnings);
+        REQUIRE(read.slots[slotIndex(SnapshotSlot::A)].has_value());
+        CHECK(read.slots[slotIndex(SnapshotSlot::A)]->values[layoutK] == Catch::Approx(c.expected));
+        CHECK(warnings.empty());
+    }
+
+    // A version 3 value is already on the six-choice scale, so it is not converted again: 0.6 is index 3 and stays 0.6.
+    Snapshot current;
+    current.values = distinctValues();
+    current.values[layoutK] = 0.6f;
+    SnapshotBank currentBank;
+    currentBank.slots[slotIndex(SnapshotSlot::A)] = current;
+    const juce::ValueTree currentNode = writeExtraTree(ExtraState{}, currentBank);
+    std::vector<std::string> currentWarnings;
+    const SnapshotBank currentRead = readSnapshotBank(currentNode, SnapshotValues{}, currentWarnings);
+    REQUIRE(currentRead.slots[slotIndex(SnapshotSlot::A)].has_value());
+    CHECK(currentRead.slots[slotIndex(SnapshotSlot::A)]->values[layoutK] == Catch::Approx(0.6f));
+    CHECK(currentWarnings.empty());
+}
+
+TEST_CASE("plugin: a version 2 snapshot recalls the layout it stored", "[plugin][snapshot][migration]") {
+    // 4x12 is index 2. Version 2 wrote it as 0.5, which reads as 0.4 on the six-choice scale and recalls as index 2. Without the
+    // conversion, 0.5 would recall as index 3 (4x12 oversized).
+    auto source = makePrepared();
+    setParameter(*source, "layout", 2.0f);
+    REQUIRE(source->storeSnapshot(SnapshotSlot::A).ok);
+    juce::MemoryBlock state;
+    source->getStateInformation(state);
+    const std::unique_ptr<juce::XmlElement> xml(
+        juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize())));
+    REQUIRE(xml != nullptr);
+    juce::ValueTree tree = juce::ValueTree::fromXml(*xml);
+    juce::ValueTree extraNode = tree.getChildWithName(kExtraNodeType);
+    REQUIRE(extraNode.isValid());
+    juce::ValueTree layout = paramNode(snapshotNode(extraNode, "A"), "layout");
+    REQUIRE(layout.isValid());
+    layout.setProperty("value", "0.5", nullptr);
+    dropParameterEntries(tree, kVersionThreeParams);
+    extraNode.setProperty("stateVersion", 2, nullptr);
+    const juce::MemoryBlock old = toBlock(tree);
+
+    auto loaded = makePrepared();
+    loaded->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    setParameter(*loaded, "layout", 0.0f);  // away from the stored value, so the recall is what sets it
+    REQUIRE(loaded->snapshotStatus().filled[slotIndex(SnapshotSlot::A)]);
+    REQUIRE(loaded->recallSnapshot(SnapshotSlot::A).ok);
+    CHECK(rawValue(*loaded, "layout") == Catch::Approx(2.0f));
+}
+
+TEST_CASE("plugin: the program attribute is a preset index, and anything else is left out with a warning",
+          "[plugin][state][preset]") {
+    juce::ValueTree node = writeExtraTree(ExtraState{}, SnapshotBank{}, 4);
+    std::vector<std::string> warnings;
+    const std::optional<int> program = readProgram(node, warnings);
+    REQUIRE(program.has_value());
+    CHECK(*program == 4);
+    CHECK(warnings.empty());
+
+    node.setProperty(kProgramAttribute, "two", nullptr);
+    std::vector<std::string> bad;
+    CHECK_FALSE(readProgram(node, bad).has_value());
+    CHECK(bad.size() == 1);
+
+    // No preset was loaded, so the attribute is absent and nothing is read.
+    std::vector<std::string> none;
+    CHECK_FALSE(readProgram(writeExtraTree(ExtraState{}), none).has_value());
+    CHECK(none.empty());
+}
+
+TEST_CASE("plugin: a state that names no preset loads with no preset shown as loaded", "[plugin][state][preset]") {
+    juce::ValueTree tree("PARAMETERS");
+    tree.appendChild(writeExtraTree(ExtraState{}, SnapshotBank{}, 99), nullptr);  // the program list has nine entries, not 99
+    const juce::MemoryBlock block = toBlock(tree);
+    auto processor = makePrepared();
+    processor->setStateInformation(block.getData(), static_cast<int>(block.getSize()));
+    CHECK(processor->getCurrentProgram() == 0);
+    CHECK_FALSE(savesProgram(*processor));
 }

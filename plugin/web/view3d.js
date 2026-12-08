@@ -2,7 +2,8 @@
 // origin at the lower-left of the baffle front face, x right, y up, z toward the listener).
 //
 // From the payload: external size, wall/baffle/back thickness, back type, opening height, cutout radius,
-// driver centres with cone radius and depth, and the microphone's position and axis.
+// driver centres with cone radius and depth, and the microphone's position and axis. Slanted 4x12 (MODEL §5.6.1):
+// the upper baffle leans back by slantAngle above hingeY, and each driver's front plane (frontZ, tilt) is used.
 //
 // Display only (not in the payload, not physics): the gasket and dust-dome thicknesses (named in MODEL
 // §4.1, values fixed here), the dust-cap neck radius, the frame flange ratio, the magnet. The opening is
@@ -26,11 +27,13 @@ import {
   clamp,
   closestLineParam,
   distanceAfterMove,
+  driverFrame,
+  frameCoords,
+  framePoint,
   micDriverIndex,
-  micOffsetsCmFromWorld,
   parseBackType,
   parseMounting,
-  rayPointAtZ,
+  rayPointOnPlane,
 } from "./mapping.js";
 import { el } from "./dom.js";
 
@@ -97,7 +100,7 @@ export function createView3D({ container, nativeFunction, getMicContext, onStatu
     renderPending: 0,
     target: new THREE.Vector3(),
     radius: 0.5,
-    shown: null, // what the gizmo draws now: { mic, distanceCm, zRef, drv, handle }
+    shown: null, // what the gizmo draws now: { mic, distanceCm, refPoint, normal, axis, frame, drv, handle }
     pick: null, // { mic, distance }: invisible pick meshes for the capsule and the distance handle
     local: null, // { mic, distanceCm } while a gesture is held, and until the host echoes its release
     awaitingEcho: false,
@@ -185,18 +188,43 @@ export function createView3D({ container, nativeFunction, getMicContext, onStatu
     const cutoutR = g.cutoutRadius > 0 ? g.cutoutRadius : 0.14;
     const selected = micDriverIndex(micContext().driverChoice, drivers.length);
 
-    // Baffle: a solid panel, front face at z = 0, with one round cutout per driver.
-    const baffle = rectShape(W, H);
-    for (const d of drivers) baffle.holes.push(circlePath(d.x, d.y, cutoutR));
-    addMesh(cabinet, extrude(baffle, tb, 72).translate(0, 0, -tb), materials.baffle);
+    // The slanted layout (MODEL §5.6.1): the upper baffle leans back by slantAngle above the hinge at H/2. A flat baffle
+    // (slantAngle 0) takes the path it always took.
+    const slanted = g.slantAngle > 0;
+    const theta = THREE.MathUtils.degToRad(slanted ? g.slantAngle : 0);
+    const hingeY = Number.isFinite(g.hingeY) ? g.hingeY : H / 2;
+    const zTop = -(H - hingeY) * Math.tan(theta); // z of the top front edge; 0 on a flat baffle
 
-    // Walls: translucent so the interior stays visible; their outlines show the thickness.
+    // Baffle: a solid panel, front face at z = 0, with one round cutout per driver. Slanted: two plates, each with its cutouts.
+    if (slanted) {
+      addSlantedBaffle(cabinet, W, H, hingeY, theta, tb, cutoutR, drivers, materials.baffle);
+    } else {
+      const baffle = rectShape(W, H);
+      for (const d of drivers) baffle.holes.push(circlePath(d.x, d.y, cutoutR));
+      addMesh(cabinet, extrude(baffle, tb, 72).translate(0, 0, -tb), materials.baffle);
+    }
+
+    // Walls: translucent so the interior stays visible; their outlines show the thickness. On the slanted layout the side and
+    // top walls follow the back surface of the baffle, so they are polygons in the (y, z) plane. The bottom wall stays a box,
+    // because the lower baffle is flat.
     const zLen = Math.max(0.01, D - tb);
     const zMid = -tb - zLen / 2;
-    addBox(cabinet, tw, H, zLen, tw / 2, H / 2, zMid, materials.wall);
-    addBox(cabinet, tw, H, zLen, W - tw / 2, H / 2, zMid, materials.wall);
-    addBox(cabinet, W - 2 * tw, tw, zLen, W / 2, H - tw / 2, zMid, materials.wall);
-    addBox(cabinet, W - 2 * tw, tw, zLen, W / 2, tw / 2, zMid, materials.wall);
+    if (slanted) {
+      // z of the baffle's back surface at height y, on the upper plate (which is tb thick along its normal).
+      const backZ = (y) => -((y - hingeY + tb * Math.sin(theta)) / Math.cos(theta)) * Math.sin(theta) - tb * Math.cos(theta);
+      const yTop = H - tb * Math.sin(theta); // where the back surface meets the top of the baffle
+      const side = [[0, -tb], [hingeY - tb * Math.tan(theta / 2), -tb], [yTop, backZ(yTop)], [H, zTop], [H, -D], [0, -D]];
+      const top = [[H - tw, backZ(H - tw)], [yTop, backZ(yTop)], [H, zTop], [H, -D], [H - tw, -D]];
+      addMesh(cabinet, profileGeometry(side, 0, tw), materials.wall);
+      addMesh(cabinet, profileGeometry(side, W - tw, tw), materials.wall);
+      addMesh(cabinet, profileGeometry(top, tw, W - 2 * tw), materials.wall);
+      addBox(cabinet, W - 2 * tw, tw, zLen, W / 2, tw / 2, zMid, materials.wall);
+    } else {
+      addBox(cabinet, tw, H, zLen, tw / 2, H / 2, zMid, materials.wall);
+      addBox(cabinet, tw, H, zLen, W - tw / 2, H / 2, zMid, materials.wall);
+      addBox(cabinet, W - 2 * tw, tw, zLen, W / 2, H - tw / 2, zMid, materials.wall);
+      addBox(cabinet, W - 2 * tw, tw, zLen, W / 2, tw / 2, zMid, materials.wall);
+    }
 
     // Back panel: closed, or with a top-hung full-width opening (half-open). Open: no back panel.
     if (backType !== "open") {
@@ -223,43 +251,57 @@ export function createView3D({ container, nativeFunction, getMicContext, onStatu
       const rimZ = rear ? -(tb + GASKET_M) : GASKET_M;
       const neckZ = rimZ - depth;
 
+      // The driver is built in its own front plane (MODEL §5.6.1): the group's origin is the cone centre on that plane, and its z
+      // axis is the driver's axis. A tilted driver (slanted layout, upper half) is turned by -tilt about x, which maps z to the
+      // axis (0, sin θ, cos θ). A flat driver's group is only a translation, so a flat layout draws as it did before.
+      const driver = new THREE.Group();
+      driver.position.set(d.x, d.y, d.frontZ ?? 0);
+      driver.rotation.x = -THREE.MathUtils.degToRad(d.tilt ?? 0);
+      cabinet.add(driver);
+
       const frame = new THREE.Shape();
       frame.absarc(0, 0, coneR * FLANGE_RATIO, 0, Math.PI * 2, false);
       frame.holes.push(circlePath(0, 0, coneR * 0.98, true));
       const frameZ = rear ? -(tb + GASKET_M) : 0;
-      addMesh(cabinet, extrude(frame, GASKET_M, 48).translate(d.x, d.y, frameZ), materials.flange);
+      addMesh(driver, extrude(frame, GASKET_M, 48).translate(0, 0, frameZ), materials.flange);
 
       const cone = [];
       for (let i = 0; i <= 16; i++) {
         const s = i / 16;
         cone.push(new THREE.Vector2(NECK_RADIUS_M + (coneR - NECK_RADIUS_M) * s, neckZ + (rimZ - neckZ) * s));
       }
-      addLathe(cabinet, cone, d.x, d.y, materials.paper);
+      addLathe(driver, cone, 0, 0, materials.paper);
 
       const dome = [];
       for (let i = 0; i <= 12; i++) {
         const r = (NECK_RADIUS_M * i) / 12;
         dome.push(new THREE.Vector2(r, neckZ + DUST_DOME_M * (1 - (r / NECK_RADIUS_M) ** 2)));
       }
-      addLathe(cabinet, dome, d.x, d.y, materials.dust);
+      addLathe(driver, dome, 0, 0, materials.dust);
 
       const magnet = new THREE.CylinderGeometry(coneR * 0.55, coneR * 0.55, 0.08, 28, 1, false);
-      magnet.rotateX(Math.PI / 2); // cylinder axis Y → world Z
-      magnet.translate(d.x, d.y, neckZ - 0.04);
-      addMesh(cabinet, magnet, materials.metal);
+      magnet.rotateX(Math.PI / 2); // cylinder axis Y → driver Z
+      magnet.translate(0, 0, neckZ - 0.04);
+      addMesh(driver, magnet, materials.metal);
 
       if (k === selected) {
         const ring = new THREE.RingGeometry(coneR * 0.995, coneR * 1.005, 96);
-        ring.translate(d.x, d.y, rimZ + 0.002);
-        addMesh(cabinet, ring, materials.selected);
+        ring.translate(0, 0, rimZ + 0.002);
+        addMesh(driver, ring, materials.selected);
       }
     });
 
-    // The external box, so the size reads at a glance.
-    const box = new THREE.BoxGeometry(W, H, D);
-    box.translate(W / 2, H / 2, -D / 2);
-    cabinet.add(new THREE.LineSegments(new THREE.EdgesGeometry(box), materials.edgeFaint));
-    box.dispose();
+    // The external outline, so the size reads at a glance. On the slanted layout it is the side profile, with the tilted front.
+    if (slanted) {
+      const outline = profileGeometry([[0, 0], [hingeY, 0], [H, zTop], [H, -D], [0, -D]], 0, W);
+      cabinet.add(new THREE.LineSegments(new THREE.EdgesGeometry(outline), materials.edgeFaint));
+      outline.dispose();
+    } else {
+      const box = new THREE.BoxGeometry(W, H, D);
+      box.translate(W / 2, H / 2, -D / 2);
+      cabinet.add(new THREE.LineSegments(new THREE.EdgesGeometry(box), materials.edgeFaint));
+      box.dispose();
+    }
 
     if (onStatusText) onStatusText(captionText(g, backType, rear, drivers.length));
   }
@@ -272,23 +314,37 @@ export function createView3D({ container, nativeFunction, getMicContext, onStatu
     if (!g) return;
     const ctx = micContext();
     const drivers = Array.isArray(g.drivers) ? g.drivers : [];
-    const drv = drivers[micDriverIndex(ctx.driverChoice, drivers.length)] ?? { x: g.width / 2, y: g.height / 2 };
+    const drv = drivers[micDriverIndex(ctx.driverChoice, drivers.length)] ?? { x: g.width / 2, y: g.height / 2, frontZ: 0, tilt: 0 };
     const host = g.mic ?? { x: drv.x, y: drv.y, z: GASKET_M, axis: [0, 0, -1] };
     const mic = st.local ? { ...st.local.mic } : { x: host.x, y: host.y, z: host.z };
     const distanceCm = st.local ? st.local.distanceCm : ctx.distanceCm;
     const axis = unitVector(host.axis);
-    const zRef = mic.z - distanceCm / 100;
+    // The driver's front plane (mapping.js driverFrame). As in MODEL §10 (computePose), the offsets are in that plane and the
+    // distance runs along the driver's normal, whatever the mic is tilted to; the tilt only turns the capsule (axis). The
+    // reference point lies the distance behind the capsule along that normal (on a flat baffle, z = mic.z - distance).
+    const frame = driverFrame(drv);
+    const normal = frame.axis;
+    const refPoint = [mic.x - (normal[0] * distanceCm) / 100, mic.y - (normal[1] * distanceCm) / 100, mic.z - (normal[2] * distanceCm) / 100];
     const handle = { x: mic.x + HANDLE_OFFSET_M, y: mic.y, z: mic.z };
-    st.shown = { mic, distanceCm, zRef, drv, handle };
+    st.shown = { mic, distanceCm, refPoint, normal, axis, frame, drv, handle };
 
-    // Reference plane, and the distance line from the plane to the capsule.
-    // A thin margin around the baffle keeps the plane readable without dwarfing the cabinet.
+    // Reference plane: perpendicular to the driver's normal through the reference point, centred on the cabinet's middle (the
+    // projection of (W/2, H/2, 0) onto it). A thin margin around the baffle keeps the plane readable without dwarfing the
+    // cabinet. The distance line runs from the plane to the capsule.
     const plane = new THREE.PlaneGeometry(g.width + 0.06, g.height + 0.06);
-    plane.translate(g.width / 2, g.height / 2, zRef);
+    const along = (g.width / 2 - refPoint[0]) * normal[0] + (g.height / 2 - refPoint[1]) * normal[1] + (0 - refPoint[2]) * normal[2];
+    const planeCentre = new THREE.Vector3(g.width / 2 - along * normal[0], g.height / 2 - along * normal[1], -along * normal[2]);
+    const planeBasis = new THREE.Matrix4().makeBasis(
+      new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(frame.across[0], frame.across[1], frame.across[2]),
+      new THREE.Vector3(normal[0], normal[1], normal[2]),
+    );
+    planeBasis.setPosition(planeCentre);
+    plane.applyMatrix4(planeBasis);
     addMesh(gizmo, plane, materials.refPlane);
     gizmo.add(new THREE.LineSegments(new THREE.EdgesGeometry(plane), materials.refEdge));
     const distLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(mic.x, mic.y, zRef), new THREE.Vector3(mic.x, mic.y, mic.z)]),
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(refPoint[0], refPoint[1], refPoint[2]), new THREE.Vector3(mic.x, mic.y, mic.z)]),
       materials.distanceLine,
     );
     distLine.computeLineDistances();
@@ -363,12 +419,14 @@ export function createView3D({ container, nativeFunction, getMicContext, onStatu
     const mode = kind === "distance" || event.shiftKey ? "distance" : "plane";
     let grab;
     if (mode === "distance") {
-      grab = closestLineParam(ray.origin, ray.dir, [shown.handle.x, shown.handle.y, 0], [0, 0, 1]);
+      // The distance moves the capsule along the driver's normal, so the grab is a parameter along the line through the handle.
+      grab = closestLineParam(ray.origin, ray.dir, [shown.handle.x, shown.handle.y, shown.handle.z], shown.normal);
       if (grab === null) return;
     } else {
-      const hit = rayPointAtZ(ray.origin, ray.dir, shown.mic.z);
+      // The capsule moves in the driver's plane, perpendicular to its normal; the grab keeps the point under the pointer.
+      const hit = rayPointOnPlane(ray.origin, ray.dir, [shown.mic.x, shown.mic.y, shown.mic.z], shown.normal);
       if (!hit) return;
-      grab = { x: hit[0] - shown.mic.x, y: hit[1] - shown.mic.y }; // keep the grab point under the pointer
+      grab = [hit[0] - shown.mic.x, hit[1] - shown.mic.y, hit[2] - shown.mic.z];
     }
     event.stopPropagation();
     event.preventDefault();
@@ -392,23 +450,29 @@ export function createView3D({ container, nativeFunction, getMicContext, onStatu
     let offsetY;
     let distanceCm;
     let mic;
+    const pointOf = (p) => ({ x: p[0], y: p[1], z: p[2] });
     if (mode === "plane") {
-      const hit = rayPointAtZ(ray.origin, ray.dir, shown.mic.z);
+      const hit = rayPointOnPlane(ray.origin, ray.dir, [shown.mic.x, shown.mic.y, shown.mic.z], shown.normal);
       if (!hit) return;
-      const off = micOffsetsCmFromWorld(hit[0] - grab.x, hit[1] - grab.y, shown.drv);
-      offsetX = clamp(off.offsetX, -OFFSET_LIMIT_CM, OFFSET_LIMIT_CM);
-      offsetY = clamp(off.offsetY, -OFFSET_LIMIT_CM, OFFSET_LIMIT_CM);
+      // The target is the hit point moved back by the grab offset, in the driver's frame (on a flat baffle: the same x and y).
+      const target = [hit[0] - grab[0], hit[1] - grab[1], hit[2] - grab[2]];
+      const [qx, qy] = frameCoords(shown.frame, target);
+      offsetX = clamp(qx * 100, -OFFSET_LIMIT_CM, OFFSET_LIMIT_CM);
+      offsetY = clamp(qy * 100, -OFFSET_LIMIT_CM, OFFSET_LIMIT_CM);
       distanceCm = shown.distanceCm;
-      mic = { x: shown.drv.x + offsetX / 100, y: shown.drv.y + offsetY / 100, z: shown.mic.z };
+      // The distance is unchanged, so the capsule keeps its place along the normal; the host places it from the offsets.
+      const [, , along] = frameCoords(shown.frame, [shown.mic.x, shown.mic.y, shown.mic.z]);
+      mic = pointOf(framePoint(shown.frame, [offsetX / 100, offsetY / 100, along]));
     } else {
-      const s = closestLineParam(ray.origin, ray.dir, [shown.handle.x, shown.handle.y, 0], [0, 0, 1]);
+      const s = closestLineParam(ray.origin, ray.dir, [shown.handle.x, shown.handle.y, shown.handle.z], shown.normal);
       if (s === null) return;
-      distanceCm = distanceAfterMove(shown.distanceCm, shown.mic.z, shown.mic.z + (s - grab), DISTANCE_MAX_CM);
-      const off = micOffsetsCmFromWorld(shown.mic.x, shown.mic.y, shown.drv);
-      offsetX = clamp(off.offsetX, -OFFSET_LIMIT_CM, OFFSET_LIMIT_CM);
-      offsetY = clamp(off.offsetY, -OFFSET_LIMIT_CM, OFFSET_LIMIT_CM);
-      // The reference plane does not move, so the capsule's z follows the new distance exactly.
-      mic = { x: shown.mic.x, y: shown.mic.y, z: shown.zRef + distanceCm / 100 };
+      distanceCm = distanceAfterMove(shown.distanceCm, 0, s - grab, DISTANCE_MAX_CM);
+      const [qx, qy] = frameCoords(shown.frame, [shown.mic.x, shown.mic.y, shown.mic.z]);
+      offsetX = clamp(qx * 100, -OFFSET_LIMIT_CM, OFFSET_LIMIT_CM);
+      offsetY = clamp(qy * 100, -OFFSET_LIMIT_CM, OFFSET_LIMIT_CM);
+      // The reference plane does not move, so the capsule moves along the normal by exactly the change in distance.
+      const step = (distanceCm - shown.distanceCm) / 100;
+      mic = pointOf([shown.mic.x + shown.normal[0] * step, shown.mic.y + shown.normal[1] * step, shown.mic.z + shown.normal[2] * step]);
     }
     st.local = { mic, distanceCm };
     queueSend({ offsetX, offsetY, distance: distanceCm });
@@ -537,6 +601,41 @@ function addLathe(parent, profile, x, y, material) {
   geometry.rotateX(Math.PI / 2);
   geometry.translate(x, y, 0);
   return addMesh(parent, geometry, material);
+}
+
+// A prism along x, from x0 to x0 + width, whose cross-section is the polygon `points` (y, z) in the cabinet frame. The slanted
+// layout's side, top and outline shapes are not boxes, so they are built from their profile (MODEL §5.6.1).
+function profileGeometry(points, x0, width) {
+  const shape = new THREE.Shape(points.map(([y, z]) => new THREE.Vector2(y, z)));
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: width, bevelEnabled: false, curveSegments: 1 });
+  // Shape x → world y, shape y → world z, extrusion → world x: a cyclic permutation, so the faces keep their orientation.
+  geometry.applyMatrix4(new THREE.Matrix4().set(0, 0, 1, x0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1));
+  return geometry;
+}
+
+// The baffle of the slanted layout (MODEL §5.6.1): a flat lower plate up to the hinge, and an upper plate in the plane tilted
+// back by theta. Each plate has its own cutouts. The rows sit at H/2 +/- 0.155 m (MODEL §5.6.3), and a cutout that crosses the
+// hinge is refused by the core (MODEL §5.6.7 (v)), so each driver lies wholly in one plate.
+function addSlantedBaffle(parent, W, H, hingeY, theta, tb, cutoutR, drivers, material) {
+  const cos = Math.cos(theta);
+  const lower = rectShape(W, hingeY);
+  const upper = rectShape(W, (H - hingeY) / cos); // the upper plate, measured along the tilted plane
+  for (const d of drivers) {
+    if (d.tilt > 0) upper.holes.push(circlePath(d.x, (d.y - hingeY) / cos, cutoutR));
+    else lower.holes.push(circlePath(d.x, d.y, cutoutR));
+  }
+  addMesh(parent, extrude(lower, tb, 72).translate(0, 0, -tb), material);
+  const plate = extrude(upper, tb, 72);
+  plate.applyMatrix4(slantedPlateMatrix(theta, hingeY, tb));
+  addMesh(parent, plate, material);
+}
+
+// Places the upper plate: shape x stays x, shape y runs up the tilted plane from the hinge, and the thickness lies behind the
+// front plane, along the normal (0, sin θ, cos θ). A rotation about x and a translation, so no face is mirrored.
+function slantedPlateMatrix(theta, hingeY, t) {
+  const s = Math.sin(theta);
+  const c = Math.cos(theta);
+  return new THREE.Matrix4().set(1, 0, 0, 0, 0, c, s, hingeY - t * s, 0, -s, c, -t * c, 0, 0, 0, 1);
 }
 
 function clearGroup(group) {

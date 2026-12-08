@@ -76,7 +76,7 @@ public:
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override;
     // The built-in cabinet presets are the program list (PARAMS.md §4). A program loads like a snapshot recall. The program index
-    // is not saved in state.
+    // is saved in state (PARAMS.md §2), and a state with none restores no preset.
     int getNumPrograms() override;
     int getCurrentProgram() override;
     void setCurrentProgram(int index) override;
@@ -191,7 +191,7 @@ private:
     ExtraState extra_;
     ParsedExtra parsed_;
     std::uint64_t extraRevision_ = 0;  // bumped by setStateInformation
-    std::optional<int> loadedPreset_;  // the preset last loaded; nullopt after a state load (the program index is not saved)
+    std::optional<int> loadedPreset_;  // the preset last loaded, or restored from state; nullopt when there is none (PARAMS.md §4)
     std::array<float, kParamCount> lastSnapshot_{};
     std::uint64_t lastRevision_ = 0;
     double lastRate_ = 0.0;

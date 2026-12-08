@@ -15,7 +15,8 @@ const FIELDS = {
   "cabinet.liningThickness": { label: "Lining thickness", controls: ["liningThickness"] },
   "cabinet.liningCoverage": { label: "Lining coverage", controls: ["liningCoverage"] },
   "cabinet.fillFraction": { label: "Fill", controls: ["fillFraction"] },
-  "cabinet.materialId": { label: "Panel material", controls: [] },
+  "cabinet.materialId": { label: "Panel material", controls: ["panelMaterial"] },
+  "cabinet.slantAngleDeg": { label: "Slant angle", controls: ["slantAngle"] },
   "mounting.cutoutRadius": { label: "Cutout radius", controls: ["cutoutDiameter"] },
   "mounting.edgeSize": { label: "Edge size", controls: ["edgeSize"] },
   "amp.outputResistance": { label: "Amp output resistance", controls: ["ampOutputResistance"] },
@@ -35,6 +36,8 @@ const PATTERNS = [
   { test: /^internal depth\b/, controls: ["depth", "baffleThickness", "backThickness"] },
   { test: /^a half-open back needs openingWidth and openingHeight/, controls: ["openingHeight"] },
   { test: /^cabinet has no drivers/, controls: ["layout"] },
+  { test: /^layout 4x12-slant needs a closed back\b/, controls: ["backType"] },
+  { test: /^layout 4x12-slant does not support panels\b/, controls: ["enablePanels"] },
   { test: /cutout/i, controls: ["cutoutDiameter"] },
 ];
 
@@ -98,7 +101,7 @@ export function buildLine({ state, generation, generateMs, builtAt }) {
   return invalid ? `Settings invalid; ${last.charAt(0).toLowerCase()}${last.slice(1)}` : last;
 }
 
-const LAYOUT_LABEL = { "1x12": "1x12", "2x12": "2x12", "4x12": "4x12", "4x12-oversized": "4x12 oversized", custom: "Custom" };
+const LAYOUT_LABEL = { "1x12": "1x12", "2x12": "2x12", "4x12": "4x12", "4x12-oversized": "4x12 oversized", "4x12-slant": "4x12 slanted", custom: "Custom" };
 const BACK_LABEL = { closed: "Closed back", open: "Open back", halfOpen: "Half-open back" };
 
 const centimetres = (x) => (Number.isFinite(x) ? String(Math.round(x * 10) / 10) : "—");

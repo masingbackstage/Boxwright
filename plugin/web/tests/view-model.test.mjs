@@ -14,13 +14,24 @@ test("controlsForError: a field path names the control it concerns", () => {
   assert.deepEqual(controlsForError("mounting.edgeSize must be >= 0 (got -0.001 m)"), ["edgeSize"]);
   assert.deepEqual(controlsForError("amp.outputResistance must be >= 0 (got -1 ohm)"), ["ampOutputResistance"]);
   assert.deepEqual(controlsForError("mic.distance must be >= 0 (got -0.01 m)"), ["micDistance"]);
+  assert.deepEqual(controlsForError("cabinet.materialId must name a known material"), ["panelMaterial"]);
+  assert.deepEqual(controlsForError("cabinet.slantAngleDeg must lie in [0, 90) degrees (got 95)"), ["slantAngle"]);
+});
+
+test("controlsForError: the slanted layout's messages name the back, the panels and the angle", () => {
+  assert.deepEqual(
+    controlsForError("layout 4x12-slant needs a closed back: open and half-open backs are not built on the prism (MODEL §5.6.7(i))"),
+    ["backType"],
+  );
+  assert.deepEqual(controlsForError("layout 4x12-slant does not support panels (MODEL §5.6.7(ii))"), ["enablePanels"]);
+  assert.deepEqual(controlsForError("cabinet.slantAngleDeg applies only to layout 4x12-slant (got 15)"), ["slantAngle"]);
 });
 
 test("controlsForError: a block prefix names the block's control, and an unknown path names none", () => {
   assert.deepEqual(controlsForError("speaker.Re must be > 0 (got 0 ohm)"), ["speaker"]);
   assert.deepEqual(controlsForError("mic.model.pattern must lie in [0, 1]"), ["mic"]);
   assert.deepEqual(controlsForError("environment.temperatureC must be > -273"), []);
-  assert.deepEqual(controlsForError("cabinet.materialId must name a known material"), []);
+  assert.deepEqual(controlsForError("cabinet.unknownField must name a known material"), []);
   assert.deepEqual(controlsForError("something the page does not know"), []);
   assert.deepEqual(controlsForError(""), []);
 });
@@ -100,6 +111,13 @@ test("presetSummary: layout, back, size in cm and speaker", () => {
     speakerName: 'Generic 12" high-power guitar speaker',
   };
   assert.equal(presetSummary(preset), '4x12 oversized · Closed back · 80 × 82 × 38 cm · Generic 12" high-power guitar speaker');
+});
+
+test("presetSummary: the slanted layout reads 4x12 slanted", () => {
+  assert.equal(
+    presetSummary({ layout: "4x12-slant", backType: "closed", widthCm: 77, heightCm: 75.5, depthCm: 36.5, speakerName: "Generic 12\" high-power guitar speaker" }),
+    '4x12 slanted · Closed back · 77 × 75.5 × 36.5 cm · Generic 12" high-power guitar speaker',
+  );
 });
 
 test("presetSummary: fractional sizes, a custom layout, and missing values", () => {

@@ -102,6 +102,56 @@ export function distanceAfterMove(distanceCm, zOldM, zNewM, maxCm) {
   return clamp(distanceCm + (zNewM - zOldM) * 100, 0, maxCm);
 }
 
+// Point where the ray o + t·d meets the plane through `point` with normal `normal`, or null when the ray is (nearly)
+// parallel to the plane or the plane is behind the ray origin. With normal (0, 0, 1) this is rayPointAtZ.
+export function rayPointOnPlane(origin, dir, point, normal) {
+  const denom = dot(dir, normal);
+  if (Math.abs(denom) < 1e-9) return null;
+  const t = dot([point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]], normal) / denom;
+  if (t < 0) return null;
+  return [origin[0] + t * dir[0], origin[1] + t * dir[1], origin[2] + t * dir[2]];
+}
+
+// The front plane of a driver on the slanted layout (MODEL §5.6.1; plugin/src/EventPayloads.cpp, driverPlaneOf). Above the
+// hinge at y = hingeY the baffle leans back by slantDeg: a driver there sits at frontZ = −(y − hingeY)·tan θ, and its axis
+// is tilted by tilt = θ toward +y. Every other driver is on the flat baffle (frontZ 0, tilt 0), and so is every driver when
+// slantDeg is 0.
+export function slantedFront({ y, hingeY, slantDeg }) {
+  if (!(slantDeg > 0) || !(y >= hingeY)) return { frontZ: 0, tilt: 0 };
+  const theta = (slantDeg * Math.PI) / 180;
+  return { frontZ: -(y - hingeY) * Math.tan(theta), tilt: slantDeg };
+}
+
+// The front plane of a driver in cabinet coordinates (EventPayloads.cpp, DriverPlane): the centre (x, y, frontZ), the unit
+// vector "across" = (0, cos θ, −sin θ) in the plane and the unit axis n = (0, sin θ, cos θ), with θ = tilt. A flat driver
+// has the identity frame (across = ŷ, n = ẑ). The x axis is the cabinet's x axis in every frame.
+export function driverFrame({ x, y, frontZ = 0, tilt = 0 }) {
+  const theta = (tilt * Math.PI) / 180;
+  const s = Math.sin(theta);
+  const c = Math.cos(theta);
+  return { centre: [x, y, frontZ], across: [0, c, 0 - s], axis: [0, s, c] };
+}
+
+// A point given by offsets [x, across, axis] (metres) in a driver's frame, in cabinet coordinates (EventPayloads.cpp, planePoint).
+export function framePoint(frame, [qx, qy, qz]) {
+  return [
+    frame.centre[0] + qx,
+    frame.centre[1] + frame.across[1] * qy + frame.axis[1] * qz,
+    frame.centre[2] + frame.across[2] * qy + frame.axis[2] * qz,
+  ];
+}
+
+// The inverse of framePoint: a cabinet-frame point as offsets [x, across, axis] (metres) in the driver's frame.
+export function frameCoords(frame, point) {
+  const d = [point[0] - frame.centre[0], point[1] - frame.centre[1], point[2] - frame.centre[2]];
+  return [d[0], dot(d, frame.across), dot(d, frame.axis)];
+}
+
+// A direction given in a driver's frame, in cabinet coordinates (EventPayloads.cpp, planeDirection).
+export function frameDirection(frame, [vx, vy, vz]) {
+  return [vx, frame.across[1] * vy + frame.axis[1] * vz, frame.across[2] * vy + frame.axis[2] * vz];
+}
+
 export function dot(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }

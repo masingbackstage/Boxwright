@@ -1,7 +1,7 @@
 #pragma once
 // Non-automatable state (PARAMS.md §2): the child node `Extra` of the state XML, and inside it the A/B snapshot bank (PARAMS.md
-// §5). JSON values use the core JSON readers and writers where the core has them, so the plugin and the CLI read the same
-// bytes. An empty string means "default".
+// §5) and the program index. JSON values use the core JSON readers and writers where the core has them, so the plugin and the CLI
+// read the same bytes. An empty string means "default".
 #include <array>
 #include <cstddef>
 #include <optional>
@@ -16,6 +16,9 @@
 namespace bw::plugin {
 
 inline constexpr const char* kExtraNodeType = "Extra";
+
+// The Extra attribute that holds the index of the preset last loaded (PARAMS.md §2). It is absent when no preset is loaded.
+inline constexpr const char* kProgramAttribute = "program";
 
 struct ExtraState {
     std::string customSpeakerJson;  // SpeakerPreset via bw::to_json: the "Custom" speaker. Empty: no custom preset.
@@ -73,17 +76,23 @@ std::optional<SnapshotSlot> snapshotSlotFromName(const std::string& name);  // n
 ExtraState withCustomSpeaker(ExtraState state, const bw::SpeakerPreset& speaker);
 
 // The Extra node as stored in the state XML, with stateVersion = kStateVersion. The bank is written as Snapshot children and an
-// activeSnapshot attribute (PARAMS.md §2). The one-argument form writes an empty bank.
-juce::ValueTree writeExtraTree(const ExtraState& state, const SnapshotBank& bank);
+// activeSnapshot attribute (PARAMS.md §2), and the program attribute holds `loadedProgram` when it is set. The one-argument form
+// writes an empty bank and no program.
+juce::ValueTree writeExtraTree(const ExtraState& state, const SnapshotBank& bank, std::optional<int> loadedProgram = std::nullopt);
 juce::ValueTree writeExtraTree(const ExtraState& state);
 
 // Reads an Extra node. An invalid node means no Extra child (version 0). Migration warnings collect in `warnings`.
 ExtraState readExtraTree(const juce::ValueTree& extra, std::vector<std::string>& warnings);
 
+// Reads the program attribute (PARAMS.md §2): the index of the preset last loaded. Nothing when the attribute is absent, which is the
+// case when no preset was loaded and in every state before version 3. A value that is not an integer is left out with a warning.
+std::optional<int> readProgram(const juce::ValueTree& extra, std::vector<std::string>& warnings);
+
 // Reads the snapshot bank of an Extra node (PARAMS.md §5). No node, or a version before kFirstSnapshotVersion, gives empty slots
 // without a warning. Otherwise each part that loads is kept: a value that is not a number keeps its default (`defaults`, normalised),
 // a value outside 0–1 is clamped, and an unknown, excluded or repeated slot or parameter is left out. Each of these adds a message
-// to `warnings`, and the rest of the bank still loads.
+// to `warnings`, and the rest of the bank still loads. A parameter the bank's version predates (addedInStateVersion) is not reported
+// as missing: it keeps its default.
 SnapshotBank readSnapshotBank(const juce::ValueTree& extra, const SnapshotValues& defaults, std::vector<std::string>& warnings);
 
 // Whether a snapshot's values differ from the current ones (PARAMS.md §5): a value beyond kSnapshotSameTolerance apart, or NaN.

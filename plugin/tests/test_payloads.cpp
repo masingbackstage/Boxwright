@@ -2,7 +2,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -93,6 +96,53 @@ TEST_CASE("plugin: the geometry event is in metres for the default cabinet", "[p
     const juce::Array<juce::var>* drivers = geometry.getProperty(juce::Identifier("drivers"), juce::var()).getArray();
     REQUIRE(drivers != nullptr);
     REQUIRE(drivers->size() == 1);
+}
+
+TEST_CASE("plugin: the geometry event of the slanted layout gives the hinge, and tilts only the drivers above it",
+          "[plugin][payloads][slant]") {
+    // MODEL §5.6.1: the upper baffle turns about y = H/2 by slantAngle. A driver above the hinge sits at z = -(y - H/2) tan(theta)
+    // with its axis tilted by theta, and a driver below it stays on the flat front plane (z = 0, no tilt).
+    const std::vector<bw::presets::CabinetPreset> cabinets = bw::presets::builtinCabinets();
+    const auto slantedPreset = std::find_if(cabinets.begin(), cabinets.end(), [](const bw::presets::CabinetPreset& p) {
+        return p.id == "generic-4x12-slant-closed";
+    });
+    REQUIRE(slantedPreset != cabinets.end());
+    const bw::CabinetConfig& slanted = slantedPreset->config;
+
+    const juce::var geometry = geometryPayload(slanted);
+    const double theta = slanted.cabinet.slantAngleDeg * std::numbers::pi / 180.0;
+    REQUIRE(number(geometry, "slantAngle") == Catch::Approx(slanted.cabinet.slantAngleDeg));
+    const double hingeY = number(geometry, "hingeY");
+    REQUIRE(hingeY == Catch::Approx(0.5 * number(geometry, "height")));
+
+    const juce::Array<juce::var>* drivers = geometry.getProperty(juce::Identifier("drivers"), juce::var()).getArray();
+    REQUIRE(drivers != nullptr);
+    int above = 0;
+    int below = 0;
+    for (const juce::var& driver : *drivers) {
+        const double y = number(driver, "y");
+        if (y >= hingeY) {
+            ++above;
+            REQUIRE(number(driver, "tilt") == Catch::Approx(slanted.cabinet.slantAngleDeg));
+            REQUIRE(number(driver, "frontZ") == Catch::Approx(-(y - hingeY) * std::tan(theta)).margin(1e-9));
+        } else {
+            ++below;
+            REQUIRE(number(driver, "tilt") == 0.0);
+            REQUIRE(number(driver, "frontZ") == 0.0);
+        }
+    }
+    CHECK(above > 0);
+    CHECK(below > 0);
+
+    // A flat cabinet has no slant: the angle is 0 and every driver is on the flat front plane.
+    const juce::var flat = geometryPayload(bw::presets::defaultConfig());
+    CHECK(number(flat, "slantAngle") == 0.0);
+    const juce::Array<juce::var>* flatDrivers = flat.getProperty(juce::Identifier("drivers"), juce::var()).getArray();
+    REQUIRE(flatDrivers != nullptr);
+    for (const juce::var& driver : *flatDrivers) {
+        CHECK(number(driver, "tilt") == 0.0);
+        CHECK(number(driver, "frontZ") == 0.0);
+    }
 }
 
 TEST_CASE("plugin: the status event names the state, speaker and microphone", "[plugin][payloads]") {

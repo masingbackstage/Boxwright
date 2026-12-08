@@ -741,7 +741,8 @@ input[type="text"],
 
 .preset-summary,
 .preset-note,
-.preset-source {
+.preset-source,
+.ctl-note {
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--text-2);

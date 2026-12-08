@@ -86,6 +86,7 @@ std::string layoutName(bw::Layout layout) {
     case bw::Layout::L4x12: return "4x12";
     case bw::Layout::L4x12Oversized: return "4x12-oversized";
     case bw::Layout::Custom: return "custom";
+    case bw::Layout::L4x12Slant: return "4x12-slant";
     default: return "1x12";
     }
 }
@@ -100,6 +101,41 @@ juce::var vec3(const bw::Vec3& v) {
     out.add(finite(v.y));
     out.add(finite(v.z));
     return juce::var(out);
+}
+
+// The front plane of a driver, as IrEngine builds its frames (MODEL §5.6.1; engine.cpp, buildFrames): the outer centre C, the axis n̂
+// and the in-plane vector t̂ along y. A driver on the slanted layout's upper plane (y ≥ H/2) has n̂ = (0, sinθ, cosθ),
+// t̂ = (0, cosθ, −sinθ) and C = (x, y, −(y − H/2) tanθ). Every other driver is planar: C = (x, y, 0), n̂ = ẑ, t̂ = ŷ. The page places
+// its driver groups on the same planes.
+struct DriverPlane {
+    bw::Vec3 centre;
+    bw::Vec3 axis;
+    bw::Vec3 across;
+    double tiltDeg = 0.0;  // the angle of the axis from the cabinet's z axis, toward +y, in degrees
+};
+
+DriverPlane driverPlaneOf(const bw::CabinetConfig& c, const bw::DriverPlacement& d) {
+    const bw::Cabinet& cab = c.cabinet;
+    DriverPlane plane{bw::Vec3{d.x, d.y, 0.0}, bw::Vec3{0.0, 0.0, 1.0}, bw::Vec3{0.0, 1.0, 0.0}, 0.0};
+    const double hinge = 0.5 * cab.height;  // y_j = H/2 (MODEL §5.6.1)
+    if (cab.layout == bw::Layout::L4x12Slant && d.y >= hinge) {
+        const double theta = cab.slantAngleDeg * std::numbers::pi / 180.0;
+        plane.centre = bw::Vec3{d.x, d.y, -(d.y - hinge) * std::tan(theta)};
+        plane.axis = bw::Vec3{0.0, std::sin(theta), std::cos(theta)};
+        plane.across = bw::Vec3{0.0, std::cos(theta), -std::sin(theta)};
+        plane.tiltDeg = cab.slantAngleDeg;
+    }
+    return plane;
+}
+
+// A point q given in the driver's frame, in cabinet coordinates: C + x̂ q.x + t̂ q.y + n̂ q.z, with x̂ the cabinet x axis.
+bw::Vec3 planePoint(const DriverPlane& p, const bw::Vec3& q) {
+    return p.centre + bw::Vec3{q.x, 0.0, 0.0} + p.across * q.y + p.axis * q.z;
+}
+
+// A direction v given in the driver's frame, in cabinet coordinates.
+bw::Vec3 planeDirection(const DriverPlane& p, const bw::Vec3& v) {
+    return bw::Vec3{v.x, 0.0, 0.0} + p.across * v.y + p.axis * v.z;
 }
 
 }  // namespace
@@ -187,6 +223,12 @@ juce::var geometryPayload(const bw::CabinetConfig& c) {
     o->setProperty("cutoutRadius", finite(c.mounting.cutoutRadius));
     o->setProperty("mounting", text(mountingName(c.mounting.mounting)));
 
+    // The slanted layout's hinge (MODEL §5.6.1): the upper baffle plane is tilted by slantAngle about the line y = hingeY = H/2. A
+    // box has slantAngle 0, and the page then draws the flat baffle as before.
+    const bool slanted = cab.layout == bw::Layout::L4x12Slant;
+    o->setProperty("slantAngle", finite(slanted ? cab.slantAngleDeg : 0.0));
+    o->setProperty("hingeY", finite(0.5 * cab.height));
+
     // The cone's outer radius (r_o) and depth (h_c) come from the speaker; the dust-cap apex is in the cabinet frame,
     // where z = 0 is the baffle front face (local z minus baffleFrontZ, as the engine's mic reference does).
     const std::size_t driverCount = cab.drivers.size();
@@ -200,6 +242,11 @@ juce::var geometryPayload(const bw::CabinetConfig& c) {
         d->setProperty("coneRadius", finite(c.speaker.geometry.outerRadius));
         d->setProperty("depth", finite(c.speaker.geometry.depth));
         d->setProperty("apexZ", finite(bw::structure::dustCapApexZ(c.speaker.geometry) - front.baffleFrontZ));
+        // The driver's front plane (see driverPlaneOf): the z of its outer centre, and the tilt of its axis from the cabinet's z axis.
+        // The page places the driver group at (x, y, frontZ) and tilts it by `tilt`; both are zero on a flat baffle.
+        const DriverPlane plane = driverPlaneOf(c, placement);
+        d->setProperty("frontZ", finite(plane.centre.z));
+        d->setProperty("tilt", finite(plane.tiltDeg));
         drivers.add(juce::var(d.get()));
     }
     o->setProperty("drivers", juce::var(drivers));
@@ -216,14 +263,17 @@ juce::var geometryPayload(const bw::CabinetConfig& c) {
         case bw::MicReference::ConeRim: referenceZ = g0.apertureZ - g0.baffleFrontZ; break;
         case bw::MicReference::BafflePlane: referenceZ = 0.0; break;
         }
-        const bw::Vec3 driverCentre{cab.drivers[static_cast<std::size_t>(si)].x,
-                                    cab.drivers[static_cast<std::size_t>(si)].y, 0.0};
-        const bw::mic::Pose pose = bw::mic::computePose(c.mic, driverCentre, referenceZ);
+        // Built in the referenced driver's frame and mapped to the cabinet frame, as IrEngine's micPoseNow does (MODEL §10), so on a
+        // tilted driver the gizmo sits where the IR is taken. On a flat baffle the frame is the identity and this is the same pose.
+        const DriverPlane plane = driverPlaneOf(c, cab.drivers[static_cast<std::size_t>(si)]);
+        const bw::mic::Pose local = bw::mic::computePose(c.mic, bw::Vec3{0.0, 0.0, 0.0}, referenceZ);
+        const bw::Vec3 position = planePoint(plane, local.position);
+        const bw::Vec3 axis = planeDirection(plane, local.axis);
         ObjectPtr m = new juce::DynamicObject();
-        m->setProperty("x", finite(pose.position.x));
-        m->setProperty("y", finite(pose.position.y));
-        m->setProperty("z", finite(pose.position.z));
-        m->setProperty("axis", vec3(pose.axis));
+        m->setProperty("x", finite(position.x));
+        m->setProperty("y", finite(position.y));
+        m->setProperty("z", finite(position.z));
+        m->setProperty("axis", vec3(axis));
         o->setProperty("mic", juce::var(m.get()));
     }
     return juce::var(o.get());
