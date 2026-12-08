@@ -357,21 +357,131 @@ A limp porous sheet with flow resistance $R_g$ (Pa·s/m) and surface mass $m_g$ 
 
 ## 9. Panels (phase 4)
 
+Panels are active only with `ModelOptions::enablePanels` (default off). With it off no panel code runs and the output is the rigid-walled model of §§5–8, bit-identical to phase 3 (test `[panel][gate]`). Time convention $e^{+j\omega t}$, $k=\omega/c$, $\rho_0$ air density.
+
+### 9.0 Walls and frame
+
+The cavity frame is that of §5.1: $x\in[0,L_x]$, $y\in[0,L_y]$, $z'\in[0,L_z]$, with $z'=0$ at the inner face of the baffle and $z'=L_z$ at the inner face of the back. Six walls bound the cavity. Each is a plate of size $a\times b$ and thickness $h$, with plate coordinates $(u,v)$ and displacement $\xi$ positive away from the cavity:
+
+| Wall | Cavity face | $(u,v)$ | $a\times b$ | $h$ |
+|---|---|---|---|---|
+| baffle | $z'=0$ | $(x,y)$ | $L_x\times L_y$ | $t_b$ |
+| back | $z'=L_z$ | $(x,y)$ | $L_x\times L_y$ | $t_{back}$ |
+| left, right | $x=0$, $x=L_x$ | $(y,z')$ | $L_y\times L_z$ | $t_w$ |
+| bottom, top | $y=0$, $y=L_y$ | $(x,z')$ | $L_x\times L_z$ | $t_w$ |
+
+Cutouts: the baffle has a circular cutout of radius $a_{cut}$ (`mounting.cutoutRadius`) at each driver centre (§4.3). A half-open back has a rectangular cutout for each opening of §5.5. A fully open back has no back plate. Other walls have no cutouts.
+
 ### 9.1 Plates
 
-Each wall (baffle, top, bottom, sides, back) is a rectangular orthotropic Kirchhoff plate, simply supported or clamped edges (preset; real joints are in between — calibration knob). Material presets: birch ply, poplar ply, MDF, pine (Wood Handbook, USDA FPL-GTR-282, 2021; ply values per EN 789 type tables or manufacturer sheets, with source per value). Flexural rigidities $D_x, D_y, D_{xy}$, surface mass $\rho h$, loss factor $\eta$. Simply supported modes:
+Each wall is an orthotropic Kirchhoff plate, face grain along $u$ ($E_x$) and across it along $v$ ($E_y$):
 
-$$\omega_{pq}^2 = \frac{\pi^4}{\rho h}\left[D_x\left(\frac{p}{a}\right)^4 + 2(D_{xy})\left(\frac{p}{a}\right)^2\left(\frac{q}{b}\right)^2 + D_y\left(\frac{q}{b}\right)^4\right].$$
+$$D_x=\frac{E_xh^3}{12(1-\nu_{xy}\nu_{yx})},\quad D_y=\frac{E_yh^3}{12(1-\nu_{xy}\nu_{yx})},\quad \nu_{yx}=\nu_{xy}\frac{E_y}{E_x},\quad D_1=\nu_{xy}D_y,\quad D_k=\frac{G_{xy}h^3}{12},\quad H=D_1+2D_k .$$
 
-The baffle has the driver cutouts (stiffness/mass reduction): handled by a Rayleigh–Ritz correction removing the cutout's mass and an approximate stiffness reduction, documented as approximate.
+The free-vibration equation is $D_x w_{uuuu}+2H\,w_{uuvv}+D_y w_{vvvv}+m_s\ddot w=0$. $H$ is the twisting rigidity (called $D_{xy}$ in earlier drafts). The surface mass is $m_s=\rho h+m_{tolex}$ (§9.3) and the loss factor is $\eta_k=\eta_{mat}+\Delta\eta_{tolex}$. Material presets and their sources are in `physics/materials.hpp`.
+
+The boundary is simply supported (default) or clamped on all four edges (`Cabinet::panelBoundary`). Real joints lie between these two (§15). The Ritz–Galerkin basis is the product $X_p(u)Y_q(v)$, $1\le p,q\le N_b$, with $N_b=$ `kPanelBasisCount` $=6$. Every basis function vanishes on the edges. For $w=0$ on the whole boundary, $\int w_{uu}w_{vv}=\int w_{uv}^2$, so the twisting term enters as $2H$ and the bilinear form separates:
+
+$$\mathbf K = D_x\,\Xi_u\otimes M_v + D_y\,M_u\otimes \Xi_v + 2H\,G_u\otimes G_v,\qquad \mathbf M = m_s\,M_u\otimes M_v,$$
+
+with the one-dimensional Gram matrices $M=\int XX$, $G=\int X'X'$, $\Xi=\int X''X''$ by Gauss–Legendre quadrature (at least 32 points). The modes solve $\mathbf K c=\omega^2\mathbf M c$.
+
+- Simply supported: $X_p=\sin(p\pi u/a)$. The basis diagonalises the problem exactly: $\omega_{pq}^2=\frac{\pi^4}{m_s}\big[D_x(p/a)^4+2H(p/a)^2(q/b)^2+D_y(q/b)^4\big]$.
+- Clamped: $X(u)=\cosh\beta u-\cos\beta u-\sigma(\sinh\beta u-\sin\beta u)$, $\sigma=\frac{\cosh\beta a-\cos\beta a}{\sinh\beta a-\sin\beta a}$, with $\cos\beta a\cosh\beta a=1$. The first six roots are $\beta_pa=4.730041,\ 7.853205,\ 10.995608,\ 14.137168,\ 17.278760,\ 20.420352$ (Blevins 1979, clamped–clamped beam; Leissa 1969, NASA SP-160).
+
+Cutouts. The Ritz integrals run over the wall minus its cutouts with the same basis: the rectangle integrals minus the cutout integrals, evaluated on the Gauss grid with a cutout mask. On a hole the identity does not hold, so the cutout integrals use the full energy density (both second-derivative products and the twisting term). Hole edges are free (natural conditions), and the basis satisfies the outer conditions. The computed frequencies are therefore Rayleigh–Ritz upper bounds for the perforated plate. The basis does not resolve the stress field around a large hole, so the bound need not be tight for the lowest modes (§15). Driver frames and their stiffness are not modelled.
+
+Mass normalisation: $\int_{wall\setminus cut} m_s w_k^2\,dA=1$. Only plate modes with $f_k\le f_c$ enter the coupling (§9.2).
 
 ### 9.2 Fluid–structure coupling
 
-Plate modes couple to cavity modes through overlap integrals $C_{\mathbf n,pq} = \int_{wall}\Psi_{\mathbf n}\,\varphi_{pq}\,dS$ (analytic for cosine × sine). The cavity problem of §5.2 is extended with plate modal coordinates (two-way coupling: plates are loaded by the internal pressure and act as additional volume-velocity sources on the cavity). Panel modes radiate outward; their radiation to the mic uses the Rayleigh integral over each panel (baffled-panel approximation; for side panels, which do not face the mic, plus first-order edge diffraction around the front edges). Panels on the baffle also move the drivers' frames slightly — neglected.
+**Coupling sets.** The sets are fixed by frequency and do not depend on $\omega$: cavity modes $\mathbf n$ of §5.2 with $f_{\mathbf n}\le f_c$, including $\mathbf n=0$; plate modes with $f_k\le f_c$; $f_c=$ `kPanelCouplingMaxHz` $=2$ kHz. The modal weights $w_{\mathbf n}=1-r(f_{\mathbf n})$ (§5.4) and damping $\delta_{\mathbf n}$ (§5.3) are those of the cavity. Modes above $f_c$ stay in the cavity model but do not couple to the walls (§9.7).
 
-### 9.3 Tolex and grille
+**Modal Green's function.** For $\mathbf n\ne0$, with $\Lambda_{\mathbf n}=1/(\varepsilon_{n_x}\varepsilon_{n_y}\varepsilon_{n_z})$ as in §5.2 and $V_{box}$ the box volume used by the modal terms (§5.3):
 
-Tolex: added surface mass (≈ 0.3–0.6 kg/m², source in constants) and added loss (constrained-layer-free, so small: Δη ≈ 0.002–0.01) on the plates it covers. Its audible effect is expected to be small; the model reports the panel-radiated energy fraction so the user can see that.
+$$G_{\mathbf n}(\omega)=\frac{j\omega\rho_0c^2\,w_{\mathbf n}}{\Lambda_{\mathbf n}V_{box}\,(\omega_{\mathbf n}^2-\omega^2+2j\delta_{\mathbf n}\omega)} .$$
+
+The $\mathbf n=0$ term is the net-volume compliance $G_0=\rho_0c^2/\big(V_{eff}(2\delta_0+j\omega)\big)$, with the complex $V_{eff}$ of §5.3. This equals the $\mathbf n=0$ limit of the expression above with $V_{box}\to V_{eff}$.
+
+**Coupling integrals.** On each wall the cavity mode is $\Psi_{\mathbf n}=\sigma\cos\cdot\cos$ in the wall's plate coordinates. The in-plane indices are $(n_x,n_y)$ for the baffle and back, $(n_y,n_z)$ for left and right, and $(n_x,n_z)$ for bottom and top. The factor is $\sigma=1$ at the near face ($z'=0$, $x=0$, $y=0$) and $\sigma=(-1)^{n_\perp}$ at the far face. Define
+
+$$S_{\mathbf nk}=\int_{wall\setminus cut} w_k\,\Psi_{\mathbf n}\,dA,\qquad I_k=S_{0k},$$
+
+and the disk averages $\bar\Psi_{\mathbf n j}$ over the rear face of driver $j$ (§5.2). All of these are independent of $\omega$ and are computed once per geometry on the wall grid with the cutout mask.
+
+**Equations** ($e^{+j\omega t}$). $U_j$ is the volume velocity entering the cavity at driver $j$'s rear face (drive below). The cavity amplitudes and the plate equations are
+
+$$a_{\mathbf n}=G_{\mathbf n}\Big[\sum_j U_j\bar\Psi_{\mathbf n j}-j\omega\sum_k S_{\mathbf n k}\xi_k\Big],\qquad p_{cav}=\sum_{\mathbf n}a_{\mathbf n}\Psi_{\mathbf n},$$
+
+$$\big(\omega_k^2(1+j\eta_k)-\omega^2\big)\xi_k=\sum_{\mathbf n}a_{\mathbf n}S_{\mathbf n k}-j\omega\sum_l Z^{ext}_{kl}\xi_l .$$
+
+Eliminating $a_{\mathbf n}$ gives
+
+$$\mathbf A(\omega)\,\boldsymbol\xi=\mathbf Y(\omega)\,\mathbf U,\qquad \mathbf A=\mathrm{diag}\big(\omega_k^2(1+j\eta_k)-\omega^2\big)+j\omega\big(\mathbf Z^{ext}+\mathbf B\big),$$
+
+$$\mathbf B_{kl}=\sum_{\mathbf n}S_{\mathbf n k}G_{\mathbf n}S_{\mathbf n l},\qquad \mathbf Y_{kj}=\sum_{\mathbf n}S_{\mathbf n k}G_{\mathbf n}\bar\Psi_{\mathbf n j}.$$
+
+**Driver impedance.** The disk-averaged pressure at driver $i$ is $P_i=\sum_{\mathbf n}a_{\mathbf n}\bar\Psi_{\mathbf n i}$, so $\mathbf P=\big(\mathbf Z^{cav}+\Delta\mathbf Z\big)\mathbf U$ with
+
+$$\Delta\mathbf Z(\omega)=-j\omega\,\mathbf Y^{T}\mathbf A^{-1}\mathbf Y .$$
+
+$\mathbf Z^{cav}$ is the modal, residual and continuum impedance of §§5.2–5.4, unchanged. $\Delta\mathbf Z$ is symmetric because $\mathbf A$ and $\mathbf B$ are (reciprocity). For a single mode, a flexible wall adds positive reactance $\propto1/\omega$ below its resonance, which softens the cavity.
+
+**Placement and drive.** $\Delta\mathbf Z$ is added to the mouth impedance after the continuum (§5.4) and before the duct two-ports of §4.3 and the opening blend of §5.5: $\mathbf Z_{rear}=\mathrm{Duct}\big[\mathbf Z^{cav}+\Delta\mathbf Z\big]$. With $\Delta\mathbf Z=0$ this is exactly the §5 result. The wall drive is the mouth volume velocity, not the cone-side flow. With the duct relation $\mathbf U_1=\mathbf C_d\mathbf p_2+\mathbf D_d\mathbf U_2$ of §4.3 and $\mathbf U_1=-\mathbf Q$ at the cone (§6.1),
+
+$$\mathbf U=\big(\mathbf C_d(\mathbf Z^{cav}+\Delta\mathbf Z)+\mathbf D_d\big)^{-1}(-\mathbf Q).$$
+
+This is the inverse the duct already forms (§4.3), so no duct approximation is made. For a rear-loaded driver $\mathbf C_d=0$ and $\mathbf D_d=1$, so $\mathbf U=-\mathbf Q$.
+
+**Open and half-open backs.** $\Delta\mathbf Z$ is added to the driver block of the port model (§5.5), before the blend. Opening patches are not coupled to the walls, and the coupling uses the closed-box modes. A half-open back plate is coupled as a plate with its openings as cutouts (§9.1).
+
+**Exterior radiation (monopole).** $\mathbf Z^{ext}$ is block-diagonal over walls, with $Z^{ext}_{kl}=Z_a(\omega)\,I_kI_l$ within a wall. $Z_a$ is the acoustic impedance $p/U$ of a baffled rectangular piston of the wall's size (`radiation::baffledRectImpedance`). Walls do not radiate to each other in this term. This is the net-volume term only (§9.7).
+
+**Causality and passivity.** The coupling sets, weights and damping are fixed and do not depend on $\omega$. $\Delta\mathbf Z$ is therefore a finite linear system with fixed coefficients, plus the outgoing-wave term $Z^{ext}$. Its poles lie in $\mathrm{Im}\,\omega>0$, which is causal for $e^{+j\omega t}$, because every term is damped. A frequency-dependent weight in $\omega$ would be zero-phase and would ring before onset (§5.4), so none is used. Passivity of $\mathrm{Re}(\mathbf Z^{cav}+\Delta\mathbf Z)$ is checked numerically (§9.7).
+
+### 9.3 Tolex
+
+With `cabinet.tolex` set, every wall carries the surface mass and loss increment of `tolexProperties()` (`physics/materials.hpp`): $m_s=\rho h+m_{tolex}$ and $\eta_k=\eta_{mat}+\Delta\eta_{tolex}$. A constrained-layer effect of the fabric and adhesive is not modelled (§15). The effect is expected to be small; the panel-radiated energy fraction of §9.5 shows it.
+
+### 9.4 Radiation to the microphone
+
+Each wall moves with normal velocity $j\omega\xi_k w_k$. A wall radiates to a field point $\mathbf R$ only where $\hat n\cdot(\mathbf R-\mathbf y)>0$ (the half-space test). The pressure and microphone gradient are those of §§8.1–8.2, with $r=|\mathbf R-\mathbf y|$ and $\hat r=(\mathbf R-\mathbf y)/r$:
+
+$$p=\frac{j\omega\rho_0}{2\pi}\int u_n\frac{e^{-jkr}}{r}\,dA,\qquad g=-\frac{\rho_0c}{2\pi}\int u_n\Big(jk+\frac1r\Big)(\hat m\cdot\hat r)\frac{e^{-jkr}}{r}\,dA .$$
+
+The paths are:
+
+- **Baffle, direct.** The distributed Rayleigh integral over the baffle minus cutouts, with the quadrature of §8.1 (path-length variation below $\lambda/8$ at $f_c$). Each plate mode is a fixed aperture mode, so its transfer is a delay-histogram spectrum computed once per geometry, as for the driver apertures of §8.1.
+- **Baffle, edges.** The net volume $U_k=j\omega\xi_kI_k$ is treated as a point source at the baffle centre. It gives first-order BTM over the four front edges (`radiation::frontEdgeDiffraction` with a point source). This is exact for the net-volume part only (§9.7).
+- **Left, right, bottom, top.** The net volume of each wall is a point source at the wall centre, radiating into the half-space of its outward normal, $p=j\omega\rho_0 U e^{-jkr}/(2\pi r)$. Its edge path is first-order BTM over the single front edge the wall meets (left E3, right E4, top E2, bottom E1, §8.4 numbering). The other edges are not included.
+- **Back.** Only the edge-to-edge path, second order (`radiation::rearToFrontDiffraction`, §8.5), from the back centre. The direct path is zero by the half-space test.
+
+The grille (§8.6) multiplies the baffle paths, which pass the front face. The side, top, bottom and back paths do not pass the grille. Each path is then combined through the microphone of §10 exactly as the driver paths are. The single-edge contribution is implemented in `panel/edge.cpp`. It reuses the geometry and the delay histogram of `radiation/diffraction.cpp`, and the four front-edge contributions of a front-face source sum to `frontEdgeDiffraction` (test `[panel][edge]`).
+
+The panel field is $\mathbf p_{pan}(\omega)=\sum_k j\omega\xi_k\,\mathbf T_k(\omega)$, with $\mathbf T_k$ the unit-velocity transfer of the paths above. It is added to the driver field, with the grille factor applied to the baffle part only.
+
+### 9.5 Radiated power and diagnostics
+
+The wall velocities are $\boldsymbol\xi=\mathbf A^{-1}\mathbf Y\mathbf U$ with $\mathbf U$ from §9.2. The radiated power of the walls in the monopole model is $P_{wall}=\tfrac12\mathrm{Re}(Z_a)\,|U_{ext}|^2$, with $U_{ext}=\sum_k j\omega\xi_kI_k$ per wall. The driver front power is $P_{drv,i}=\tfrac12\mathrm{Re}(Z_{pist,i})\,|Q_i|^2$. The panel-radiated energy fraction is
+
+$$f_{pan}=\frac{\sum_{\omega}P_{wall}}{\sum_{\omega}P_{wall}+\sum_{\omega}\sum_iP_{drv,i}},$$
+
+summed over the bins. It is a diagnostic and does not enter the IR. The lowest three uncoupled plate frequencies of each wall are also reported.
+
+### 9.6 Cache layers, cost and determinism
+
+- **Panel geometry layer** (after L2 and L3 of §12.1): plate modes, $S$, $I$, $Z_a$, and the baffle mode transfers per mic pose. Keyed by the fields these read: wall dimensions and thicknesses, material and its moduli, density and loss, tolex flag, boundary, cutout centres and radii, back type, mic pose and pattern, and the grid. This layer is not yet in the §12.1 table; the row is to be added when that table is next edited.
+- **Per-bin solve** (L4): $\mathbf A$, $\Delta\mathbf Z$ and $\boldsymbol\xi$ are recomputed at each regeneration and not cached.
+- Cost per bin: forming $\mathbf B$ costs $M^2N_c$ complex multiply-adds and the factorisation of $\mathbf A$ about $M^3/3$, with $M\approx50$ plate modes and $N_c\approx38$ cavity modes in the default 1×12 (to be measured). This sits outside the §12.2 budget and is reported by the bench.
+- Determinism: each bin is computed independently, and sums run in a fixed order over modes and bins. The result does not depend on the thread count.
+
+### 9.7 Validity, limits and checks
+
+- **Coupled sets.** Modes above $f_c=2$ kHz are excluded from the coupling sets (not from the cavity). The truncation is checked by changing $f_c$ (`[panel][convergence]`).
+- **Exterior radiation.** The monopole term is the net-volume radiation of each wall. It is accurate for $kL\lesssim1$, i.e. roughly $f\lesssim c/(2\pi L)\approx 90$ Hz for a 0.6 m wall. Above that, zero-net-volume modes radiate nothing in this model and the damping of the others is inaccurate. The next model up is the modal radiation-impedance matrix from the Rayleigh double integral. It is not implemented in phase 4 (§15).
+- **Baffle edges.** The net-volume monopole gives the edge diffraction of the baffle's velocity distribution only approximately (§9.4).
+- **Plates.** Thin-plate Kirchhoff theory with $h\ll\lambda_{bending}$ (§14).
+- **Checks** (`core/tests/panel/`): simply supported isotropic modes against the closed form (0.1 %); clamped square against Leissa's $\lambda^2=35.99$ (1 %); zero coupling gives $\Delta\mathbf Z=0$ exactly; a very stiff heavy panel converges to the rigid wall; $\Delta\mathbf Z$ symmetric; $\mathrm{Re}(\mathbf Z^{cav}+\Delta\mathbf Z)$ positive semidefinite; a panel-mode resonance within one bin of an independent small eigenproblem; energy-fraction ordering; determinism and cancel with panels on; §16 test 6 with panels on; `enablePanels=false` bit-identical.
 
 ---
 
@@ -483,7 +593,7 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 1. **Linear only.** No $B\ell(x)$, $C_{ms}(x)$, cone break-up nonlinearity or voice-coil heating. An IR is linear by definition; this is inherent, not an omission.
 2. **Axisymmetric cone.** Circumferential ("bell"/rocking) modes are not modelled. They radiate weakly on axis but contribute off axis and at far-off-centre mic positions. Corrugated/ribbed cones are represented by effective material values.
 3. **Mic body** does not scatter (a real SM57-size body at 1 cm does).
-4. **Box interior is a rigid-walled rectangle** (until panels, phase 4), with magnets, baskets and braces as volume displacement only (not as scatterers).
+4. **Box interior is a rigid-walled rectangle** when panels are off. With panels on (§9), the six walls are coupled plates for modes up to 2 kHz; magnets, baskets and braces are volume displacement only (not scatterers).
 5. **Single temperature**, still air.
 6. **Fully open back** radiates as an aperture in a rigid back plane (§5.5): opening radiation mass ≈ 25 % high.
 7. **Front-loaded frame offset**: the aperture plane for front-loaded drivers is treated as baffled by an infinite plane (the frame flange + baffle, offset $t_g$ ignored for the Rayleigh integral; included for diffraction geometry).
@@ -493,6 +603,14 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 11. **No room.** Off by default per spec.
 12. **Rear duct above cut-on** (front-loaded): plane-wave two-port applied at all frequencies (§5.4); higher duct modes above $1.84c/(2\pi a_{cut})$ are not represented.
 13. **Open-back high frequencies** (§5.5, §8.5): above $f_{open}$ the patch model and the statistical rear emission are still joined by a real-weight blend in ω, which is not causal (pre-onset energy in open/half-open IRs). To be replaced by a causal formulation (open item, phase 4).
+14. **Panel boundaries** are simply supported (default) or clamped; real joints lie between these (§9.1). Driver frames and their stiffness are not modelled (§9.1).
+15. **Panel cutouts** are treated by Rayleigh–Ritz over the perforated wall. The result is an upper bound whose accuracy for large holes, such as a 12-inch baffle cutout, is not established (§9.1).
+16. **Exterior radiation of the walls is a monopole (net-volume) model** (§9.2, §9.7). It is accurate for $kL\lesssim1$, roughly 90 Hz for a 0.6 m wall. Above that, zero-net-volume modes radiate nothing in this model, and the radiation damping of the others is inaccurate. The modal radiation-impedance matrix is the next model and is not implemented in phase 4.
+17. **Plate–cavity coupling is truncated** to plate and cavity modes below 2 kHz (§9.2). Cavity modes above that stay in the cavity model but do not couple to the walls, and the continuum does not couple at all.
+18. **Panel radiation to the microphone** uses the distributed Rayleigh integral only for the baffle. The other walls are monopoles with first-order edge diffraction (second order for the back), and a side wall uses only the one front edge it meets (§9.4).
+19. **Open and half-open backs**: panel coupling uses the closed-box modes for the driver ports and does not couple the opening patches to the walls (§9.2).
+20. **Tolex** is added mass and loss. Constrained-layer effects of the fabric are not modelled (§9.3).
+21. **Panel cost** is outside the §12.2 budget. The per-bin coupled solve is O(M²N_c + M³) (§9.6); the phase-4 bench reports the measured time.
 
 ---
 
