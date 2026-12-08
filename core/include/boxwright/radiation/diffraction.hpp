@@ -1,6 +1,7 @@
 #pragma once
 // Edge diffraction of the cabinet (MODEL.md §8.4–§8.5): Biot–Tolstoy–Medwin edge-source model
 // (Svensson, Fred & Vanderkooy 1999), evaluated as delay histograms (frequency-independent β).
+#include <memory>
 #include <vector>
 #include "boxwright/math/grid.hpp"
 #include "boxwright/math/types.hpp"
@@ -30,6 +31,39 @@ double btmCoefficient(double nu, double thetaS, double thetaR, double eta);
 
 struct DiffractionOptions {
     double maxEdgeStep = 0.0;   // ≤ 0 → auto: λ_min/4 at fs/2 (but ≥ 2 mm)
+};
+
+// Time-domain sum of edge-diffraction terms (MODEL §8.4, §8.5). Each impulse of a term (one edge point, one field point,
+// one capsule weight) is deposited once into three sequences indexed by absolute internal sample, and the sequences do not
+// depend on a grid. spectra() folds them onto a grid and transforms them: one fold and one real FFT per sequence per call,
+// however many field points were summed. The grazing directivity depends on frequency and the aperture radius only, so it
+// is applied once per bin in spectra(). The sum is not bound to a grid, so one sum serves every aliasing pass; it depends on
+// the sample rate alone (the automatic edge step is λ_min/4 at fs/2). Movable, not copyable.
+class EdgeDiffractionSum {
+public:
+    // sampleRate must be positive (std::invalid_argument otherwise).
+    EdgeDiffractionSum(double sampleRate, const Air& air, const DiffractionOptions& opt = {});
+    ~EdgeDiffractionSum();
+    EdgeDiffractionSum(EdgeDiffractionSum&& other) noexcept;
+    EdgeDiffractionSum& operator=(EdgeDiffractionSum&& other) noexcept;
+    EdgeDiffractionSum(const EdgeDiffractionSum&) = delete;
+    EdgeDiffractionSum& operator=(const EdgeDiffractionSum&) = delete;
+
+    // First-order front-edge terms for a source on the front faces (z = 0), each scaled by `weight`.
+    void addFrontEdges(const std::vector<Wedge>& edges, const Vec3& source, const FieldPoint& fp, double weight);
+    void addFrontBox(const BoxShape& box, const Vec3& source, const FieldPoint& fp, double weight);  // the four front edges
+    // Second-order back-to-front terms for a source on the back face (z = −D), each scaled by `weight`.
+    void addRear(const BoxShape& box, const Vec3& source, const FieldPoint& fp, double weight);
+
+    // Pressure and gradient spectra on `grid`, which must have the sum's sample rate (std::invalid_argument otherwise).
+    // apertureRadius is the piston radius of the grazing directivity (MODEL §8.4), 0 for a point source. A sum holds front
+    // terms or rear terms, never both (std::logic_error when mixed).
+    void spectra(const FrequencyGrid& grid, double apertureRadius, std::vector<cplx>& pressure,
+                 std::vector<cplx>& gradient) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 // First-order diffraction over an arbitrary set of front wedges (MODEL §8.4, generic wedges): the same contract as the box
