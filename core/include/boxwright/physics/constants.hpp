@@ -58,4 +58,43 @@ inline constexpr double kAliasingTailThresholdDb = -80.0;
 inline constexpr double kAntiAliasPassbandFraction = 0.9;   // of Nyquist
 inline constexpr double kAntiAliasMinPassbandHz = 20000.0;  // Hz
 
+// --- Breakup fit (MODEL §3.5, core/src/fit) -------------------------------------------------
+// Search bounds of the free material parameters. They are design choices, not measured properties: they bracket the
+// typical ranges of MODEL §3.2 (paper cone E ≈ 1.5–4 GPa, ρ ≈ 400–700 kg/m³, t ≈ 0.3–0.5 mm, η ≈ 0.03–0.08) with
+// margin, so that stiff composite cones and soft rubber surrounds stay reachable. Every fit report states them.
+inline constexpr double kFitConeYoungsMinPa = 0.5e9;      // Pa
+inline constexpr double kFitConeYoungsMaxPa = 12e9;       // Pa
+inline constexpr double kFitConeDensityMin = 200.0;       // kg/m³
+inline constexpr double kFitConeDensityMax = 1500.0;      // kg/m³ (carbon- or aramid-loaded cones)
+inline constexpr double kFitThicknessMin = 0.10e-3;       // m, all radiating regions
+inline constexpr double kFitThicknessMax = 1.00e-3;       // m
+inline constexpr double kFitConeLossMin = 0.005;          // – hysteretic η (cone and dust cap)
+inline constexpr double kFitConeLossMax = 0.30;           // –
+inline constexpr double kFitDustCapYoungsMinPa = 0.2e9;   // Pa (paper, fabric, metal domes)
+inline constexpr double kFitDustCapYoungsMaxPa = 12e9;    // Pa
+inline constexpr double kFitDustCapDensityMin = 200.0;    // kg/m³
+inline constexpr double kFitDustCapDensityMax = 2500.0;   // kg/m³ (metal domes)
+inline constexpr double kFitSurroundYoungsMinPa = 1.0e7;  // Pa (butyl rubber, foam, treated cloth)
+inline constexpr double kFitSurroundYoungsMaxPa = 2.0e9;  // Pa
+inline constexpr double kFitSurroundDensityMin = 200.0;   // kg/m³
+inline constexpr double kFitSurroundDensityMax = 1500.0;  // kg/m³
+inline constexpr double kFitSurroundLossMin = 0.02;       // –
+inline constexpr double kFitSurroundLossMax = 0.50;       // –
+inline constexpr double kFitFlareMin = 0.0;               // – curvature κ_p of the cone profile (MODEL §3.1)
+inline constexpr double kFitFlareMax = 1.5;               // –
+// The optimiser works on ln(value + shift); the shift lets κ_p = 0 (straight cone) be represented in log space.
+inline constexpr double kFitFlareShift = 0.05;            // –
+inline constexpr double kFitSurroundFractionMin = 0.05;   // – k_su / (k_sp + k_su) (MODEL §3.1)
+inline constexpr double kFitSurroundFractionMax = 0.95;   // –
+
+// Structure frequency cap of the forward model: f_max = min(f_s/2, 24 kHz) (MODEL §3.2), as in the engine.
+inline constexpr double kStructureFMaxCapHz = 24000.0;    // Hz
+// IEC measurement baffle of the breakup fit (MODEL §3.5): front face 1.65 m × 1.35 m; 18 mm thick, the default
+// baffle thickness of cabinet_config.hpp. Used for the edge diffraction of §8.4 only.
+inline constexpr double kIecBaffleWidth = 1.65;           // m
+inline constexpr double kIecBaffleHeight = 1.35;          // m
+inline constexpr double kIecBaffleThickness = 0.018;      // m
+// Sound pressure level reference, 20 µPa (the standard SPL reference; a definition, not a measured value).
+inline constexpr double kReferencePressurePa = 20.0e-6;  // Pa
+
 } // namespace bw::constants

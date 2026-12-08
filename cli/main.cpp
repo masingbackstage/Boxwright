@@ -20,6 +20,7 @@
 #include "boxwright/config/json.hpp"
 #include "boxwright/config/presets.hpp"
 #include "boxwright/engine.hpp"
+#include "boxwright/fit/fit.hpp"
 #include "boxwright/io/wav.hpp"
 
 namespace {
@@ -110,6 +111,29 @@ int main(int argc, char** argv) {
     auto* def = app.add_subcommand("default", "write the default configuration JSON");
     def->add_option("-o,--output", defOut, "output JSON")->required();
 
+    // Breakup fit (MODEL §3.5): adjusts the ShellFE material parameters of a speaker preset to a measured curve.
+    std::string fitSpeaker, fitCurve, fitBaffle, fitOut, fitSource;
+    double fitDistance = 1.0, fitVolts = 2.83, fitAnchorHz = 200.0;
+    bool fitModalTable = false;
+    int fitStarts = 3, fitIterations = 40;
+    auto* fitCmd = app.add_subcommand("fit-breakup", "fit breakup material parameters to a digitized on-axis curve (MODEL 3.5)");
+    fitCmd->add_option("--speaker", fitSpeaker, "speaker preset JSON (presets/speakers format)")
+        ->required()->check(CLI::ExistingFile);
+    fitCmd->add_option("--curve", fitCurve, "on-axis curve CSV: frequency_Hz, level_dB_SPL")
+        ->required()->check(CLI::ExistingFile);
+    fitCmd->add_option("--baffle", fitBaffle, "iec | infinite")->required()->check(CLI::IsMember({"iec", "infinite"}));
+    fitCmd->add_option("--distance", fitDistance, "on-axis distance from the baffle front plane, m")
+        ->check(CLI::PositiveNumber);
+    fitCmd->add_option("--volts", fitVolts, "drive voltage, V")->check(CLI::PositiveNumber);
+    fitCmd->add_option("-o,--output", fitOut, "output speaker preset JSON")->required();
+    fitCmd->add_flag("--emit-modal-table", fitModalTable, "also write the fitted breakup modes in the MODEL 3.3 form");
+    fitCmd->add_option("--source", fitSource, "provenance: datasheet name or URL");
+    fitCmd->add_option("--starts", fitStarts, "deterministic starts")->check(CLI::Range(1, 16));
+    fitCmd->add_option("--max-iterations", fitIterations, "Levenberg-Marquardt iterations per start")
+        ->check(CLI::Range(1, 1000));
+    fitCmd->add_option("--anchor-spacing", fitAnchorHz, "waveguide anchor spacing, Hz (MODEL 4.2)")
+        ->check(CLI::Range(20.0, 1000.0));
+
     CLI11_PARSE(app, argc, argv);
 
     try {
@@ -170,6 +194,24 @@ int main(int argc, char** argv) {
                 std::printf("%-20s %10.2f %10.2f %10.2f\n", s.name, percentile(t, 0.5), percentile(t, 0.95),
                             percentile(t, 1.0));
             }
+        } else if (*fitCmd) {
+            bw::fit::Condition cond;
+            cond.baffle = fitBaffle == "iec" ? bw::fit::Baffle::IEC : bw::fit::Baffle::Infinite;
+            cond.distance = fitDistance;
+            cond.volts = fitVolts;
+            bw::fit::FitOptions fo;
+            fo.starts = fitStarts;
+            fo.maxIterations = fitIterations;
+            fo.waveguide.anchorSpacingHz = fitAnchorHz;
+            fo.emitModalTable = fitModalTable;
+            fo.source = fitSource;
+            fo.progress = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
+            const bw::SpeakerPreset start = bw::fit::readSpeakerJson(fitSpeaker);
+            const bw::fit::Measurement meas = bw::fit::readMeasurementCsv(fitCurve);
+            const bw::fit::FitResult result = bw::fit::fitBreakup(start, meas, cond, fo);
+            bw::fit::writeSpeakerJson(result.preset, fitOut);
+            std::printf("%s", bw::fit::formatReport(result, cond, fo).c_str());
+            std::printf("wrote %s\n", fitOut.c_str());
         } else if (*def) {
             bw::saveConfigFile(bw::presets::defaultConfig(), defOut);
             std::printf("wrote %s\n", defOut.c_str());
