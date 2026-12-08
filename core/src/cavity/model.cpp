@@ -233,6 +233,7 @@ CavityModel::CavityModel(const CabinetConfig& c, const Air& air, const CavityOpt
 
     // Pair products ψ̄_a ψ̄_b / Λ_n for every unordered port pair and non-zero mode (MODEL §5.2, §5.5).
     const std::size_t npairs = static_cast<std::size_t>(NP) * (NP + 1) / 2;
+    s.psiBar = psi;  // kept for the panel coupling (MODEL §9.2); same values as the pair products below
     s.pairData.assign(npairs * static_cast<std::size_t>(s.nModes1), 0.0);
     for (int a = 0; a < NP; ++a) {
         for (int b = a; b < NP; ++b) {

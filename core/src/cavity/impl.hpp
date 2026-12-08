@@ -81,6 +81,7 @@ struct CavityModel::Impl {
     //   pairData[(n−1)·nPairs + tri(a,b)] = ψ̄_{n,a}·ψ̄_{n,b} / Λ_n,   nPairs = nPort(nPort+1)/2   (MODEL §5.2, §5.5)
     // Mode-major, so that the modal sums update all pairs of one mode contiguously (evaluate.cpp).
     std::vector<double> pairData;
+    std::vector<double> psiBar;         // M×nPort mode means ψ̄_nj (index n·nPort + j), kept for the panel coupling (MODEL §9.2)
 
     // Truncation residual mass M_res (MODEL §5.2), nDrv×nDrv, kg/m⁴ (Pa·s²/m³).
     std::vector<double> resMass;
