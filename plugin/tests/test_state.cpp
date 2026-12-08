@@ -1,11 +1,13 @@
 // test_state.cpp: the state XML (PARAMS.md §2): a save and a load keep every parameter and the stored settings, a version 0 state
 // (no Extra node) loads with the defaults, a newer version loads what this build knows and warns, and the stored environment and
-// model options reach the engine configuration (ExtraState.hpp).
+// model options reach the engine configuration (ExtraState.hpp). The A/B snapshots (PARAMS.md §5) are saved and loaded here too.
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,56 @@ juce::MemoryBlock toBlock(const juce::ValueTree& tree) {
 
 std::unique_ptr<BoxwrightProcessor> makeProcessor() {
     return std::make_unique<BoxwrightProcessor>(stubFactory(std::make_shared<GeneratorLog>()));
+}
+
+// A processor prepared as a host prepares it, so that a recall can ask for its IR.
+std::unique_ptr<BoxwrightProcessor> makePrepared() {
+    auto processor = makeProcessor();
+    processor->prepareToPlay(48000.0, 512);
+    return processor;
+}
+
+// The Snapshot node stored in `slot` of an Extra node, or an invalid node when that slot is empty.
+juce::ValueTree snapshotNode(const juce::ValueTree& extra, const char* slot) {
+    for (int i = 0; i < extra.getNumChildren(); ++i) {
+        juce::ValueTree child = extra.getChild(i);
+        if (child.hasType(kSnapshotNodeType) && child.getProperty("slot").toString() == juce::String(slot)) return child;
+    }
+    return {};
+}
+
+// The Param node of `id` inside a Snapshot node, or an invalid node.
+juce::ValueTree paramNode(const juce::ValueTree& snapshot, const char* id) {
+    for (int i = 0; i < snapshot.getNumChildren(); ++i) {
+        juce::ValueTree child = snapshot.getChild(i);
+        if (child.hasType(kSnapshotParamNodeType) && child.getProperty("id").toString() == juce::String(id)) return child;
+    }
+    return {};
+}
+
+// Where a sound parameter sits in the snapshot values (PARAMS.md §5).
+std::size_t snapshotIndex(ParamIndex param) {
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+        if (kSnapshotParams[k] == param) return k;
+    }
+    return kSnapshotParamCount;  // not a sound parameter
+}
+
+// Thirty-one values that differ from each other and lie inside 0-1. Each is k/37 for a whole k, which no binary or decimal
+// fraction holds exactly, so a round trip is checked to the last bit.
+SnapshotValues distinctValues() {
+    SnapshotValues values{};
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) values[k] = static_cast<float>(k + 1) / 37.0f;
+    return values;
+}
+
+// Moves every sound parameter to its default, as a user resetting the sound would. mix, outputGain and bypass are left alone.
+void resetSound(BoxwrightProcessor& processor) {
+    for (const ParamIndex i : kSnapshotParams) {
+        auto* p = processor.parameters().getParameter(kParamIds[indexOf(i)]);
+        REQUIRE(p != nullptr);
+        p->setValueNotifyingHost(p->getDefaultValue());
+    }
 }
 
 }  // namespace
@@ -134,4 +186,261 @@ TEST_CASE("plugin: stored environment and model options reach the engine configu
     REQUIRE(config.environment.staticPressure == Catch::Approx(101000.0));
     REQUIRE(config.model.cavitySwitchHz == Catch::Approx(150.0));
     REQUIRE(config.model.maxCavityModes == 40);
+}
+
+TEST_CASE("plugin: a snapshot holds the 31 sound parameters and not mix, outputGain or bypass", "[plugin][snapshot]") {
+    REQUIRE(kSnapshotParamCount == 31);
+    REQUIRE(kParamCount == kSnapshotParamCount + 3);
+    REQUIRE_FALSE(isSnapshotParameter(ParamIndex::mix));
+    REQUIRE_FALSE(isSnapshotParameter(ParamIndex::outputGain));
+    REQUIRE_FALSE(isSnapshotParameter(ParamIndex::bypass));
+    // A toggle and a choice are sound parameters too.
+    REQUIRE(isSnapshotParameter(ParamIndex::trimDelay));
+    REQUIRE(isSnapshotParameter(ParamIndex::irLength));
+    REQUIRE(snapshotListIsComplete());
+
+    // No parameter is listed twice, and each listed one is a real parameter of the processor.
+    std::array<bool, kParamCount> listed{};
+    auto processor = makeProcessor();
+    for (const ParamIndex i : kSnapshotParams) {
+        REQUIRE_FALSE(listed[indexOf(i)]);
+        listed[indexOf(i)] = true;
+        REQUIRE(processor->parameters().getParameter(kParamIds[indexOf(i)]) != nullptr);
+    }
+}
+
+TEST_CASE("plugin: a snapshot keeps every sound value and Extra string exactly through the state node", "[plugin][snapshot][state]") {
+    Snapshot stored;
+    stored.values = distinctValues();
+    stored.extra = withCustomSpeaker(stored.extra, bw::presets::defaultConfig().speaker);
+    stored.extra.customDriversJson = R"([{"x": 0.1, "y": 0.2, "mounting": "rear"}])";
+    stored.extra.environmentJson = R"({"temperatureC": 30.0, "staticPressure": 101000.0})";
+    stored.extra.modelOptionsJson = R"({"cavitySwitchHz": 150.0, "maxCavityModes": 40})";
+
+    SnapshotBank bank;
+    bank.slots[slotIndex(SnapshotSlot::B)] = stored;
+    bank.active = SnapshotSlot::B;
+    const juce::ValueTree node = writeExtraTree(ExtraState{}, bank);
+
+    std::vector<std::string> warnings;
+    const SnapshotBank back = readSnapshotBank(node, SnapshotValues{}, warnings);
+    REQUIRE(warnings.empty());
+    REQUIRE(back.active == SnapshotSlot::B);
+    REQUIRE_FALSE(back.slots[slotIndex(SnapshotSlot::A)].has_value());
+    REQUIRE(back.slots[slotIndex(SnapshotSlot::B)].has_value());
+    const Snapshot& got = *back.slots[slotIndex(SnapshotSlot::B)];
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+        INFO(kParamIds[indexOf(kSnapshotParams[k])]);
+        REQUIRE(got.values[k] == stored.values[k]);  // exact: a stored value reads back as the same float
+    }
+    REQUIRE(got.extra.customSpeakerJson == stored.extra.customSpeakerJson);
+    REQUIRE(got.extra.customDriversJson == stored.extra.customDriversJson);
+    REQUIRE(got.extra.environmentJson == stored.extra.environmentJson);
+    REQUIRE(got.extra.modelOptionsJson == stored.extra.modelOptionsJson);
+}
+
+TEST_CASE("plugin: a save and a load keep both snapshot slots and the active one", "[plugin][snapshot][state]") {
+    auto source = makePrepared();
+    setParameter(*source, "width", 40.0f);
+    REQUIRE(source->storeSnapshot(SnapshotSlot::A).ok);
+    setParameter(*source, "width", 30.0f);
+    REQUIRE(source->storeSnapshot(SnapshotSlot::B).ok);  // B is now the active slot
+    juce::MemoryBlock state;
+    source->getStateInformation(state);
+
+    auto loaded = makePrepared();
+    loaded->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    const SnapshotStatus status = loaded->snapshotStatus();
+    REQUIRE(status.filled[slotIndex(SnapshotSlot::A)]);
+    REQUIRE(status.filled[slotIndex(SnapshotSlot::B)]);
+    REQUIRE(status.active == SnapshotSlot::B);
+    REQUIRE_FALSE(status.differs);
+
+    // Each slot holds its own sound.
+    REQUIRE(loaded->recallSnapshot(SnapshotSlot::A).ok);
+    REQUIRE(rawValue(*loaded, "width") == Catch::Approx(40.0f));
+    REQUIRE(loaded->recallSnapshot(SnapshotSlot::B).ok);
+    REQUIRE(rawValue(*loaded, "width") == Catch::Approx(30.0f));
+}
+
+TEST_CASE("plugin: a stored snapshot restores every sound parameter and the Extra settings after a save and a load",
+          "[plugin][snapshot][state]") {
+    // The stored Extra settings: a custom environment and model options, which reach the engine configuration.
+    auto source = makePrepared();
+    ExtraState extra;
+    extra.environmentJson = R"({"temperatureC": 30.0})";
+    extra.modelOptionsJson = R"({"maxCavityModes": 40})";
+    juce::ValueTree start("PARAMETERS");
+    start.appendChild(writeExtraTree(extra), nullptr);
+    const juce::MemoryBlock startBlock = toBlock(start);
+    source->setStateInformation(startBlock.getData(), static_cast<int>(startBlock.getSize()));
+
+    for (const auto& s : nonDefaultSettings()) setParameter(*source, s.id, s.value);
+    for (const ParamIndex i : kSnapshotParams) {
+        const auto* p = source->parameters().getParameter(kParamIds[indexOf(i)]);
+        INFO(kParamIds[indexOf(i)]);
+        REQUIRE(p->getValue() != p->getDefaultValue());  // the sound is not the default, so the recall has something to restore
+    }
+    REQUIRE(source->storeSnapshot(SnapshotSlot::A).ok);
+    juce::MemoryBlock saved;
+    source->getStateInformation(saved);
+
+    // The same state with the Extra environment changed after the snapshot was stored: the recall has to bring it back.
+    const std::unique_ptr<juce::XmlElement> xml(
+        juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize())));
+    REQUIRE(xml != nullptr);
+    juce::ValueTree tree = juce::ValueTree::fromXml(*xml);
+    juce::ValueTree savedExtra = tree.getChildWithName(kExtraNodeType);
+    REQUIRE(savedExtra.isValid());
+    savedExtra.setProperty("environmentJson", juce::String(R"({"temperatureC": 18.0})"), nullptr);
+    const juce::MemoryBlock changed = toBlock(tree);
+
+    auto loaded = makePrepared();
+    loaded->setStateInformation(changed.getData(), static_cast<int>(changed.getSize()));
+    REQUIRE(loaded->snapshotStatus().filled[slotIndex(SnapshotSlot::A)]);
+    REQUIRE(loaded->currentRequest().config.environment.temperatureC == Catch::Approx(18.0));
+
+    resetSound(*loaded);
+    for (const ParamIndex i : kSnapshotParams) {
+        INFO(kParamIds[indexOf(i)]);
+        REQUIRE(loaded->parameters().getParameter(kParamIds[indexOf(i)])->getValue() !=
+                source->parameters().getParameter(kParamIds[indexOf(i)])->getValue());
+    }
+    REQUIRE(loaded->recallSnapshot(SnapshotSlot::A).ok);
+
+    // All the sound parameters are back where they were stored. mix, outputGain and bypass were never reset, so the recall
+    // left them at the values they had when the state was loaded, which are the non-default ones checked here.
+    for (const auto& s : nonDefaultSettings()) {
+        INFO(s.id);
+        REQUIRE(rawValue(*loaded, s.id) == Catch::Approx(s.value).margin(1e-4f));
+    }
+    REQUIRE(loaded->currentRequest().config.environment.temperatureC == Catch::Approx(30.0));
+    REQUIRE(loaded->currentRequest().config.model.maxCavityModes == 40);
+}
+
+TEST_CASE("plugin: a state from before version 2 loads with both snapshot slots empty", "[plugin][snapshot][migration]") {
+    SECTION("version 0 has no Extra node") {
+        juce::ValueTree tree("PARAMETERS");
+        const juce::MemoryBlock block = toBlock(tree);
+        auto processor = makePrepared();
+        processor->setStateInformation(block.getData(), static_cast<int>(block.getSize()));
+        const SnapshotStatus status = processor->snapshotStatus();
+        REQUIRE_FALSE(status.active.has_value());
+        REQUIRE_FALSE(status.filled[slotIndex(SnapshotSlot::A)]);
+        REQUIRE_FALSE(status.filled[slotIndex(SnapshotSlot::B)]);
+    }
+
+    SECTION("version 1 has an Extra node, and a snapshot node that version 1 never wrote is ignored") {
+        SnapshotBank bank;
+        Snapshot stored;
+        stored.values = distinctValues();
+        bank.slots[slotIndex(SnapshotSlot::A)] = stored;
+        bank.active = SnapshotSlot::A;
+        ExtraState extra;
+        extra.environmentJson = R"({"temperatureC": 30.0})";
+        juce::ValueTree node = writeExtraTree(extra, bank);
+        node.setProperty("stateVersion", 1, nullptr);
+
+        std::vector<std::string> warnings;
+        const SnapshotBank back = readSnapshotBank(node, SnapshotValues{}, warnings);
+        REQUIRE(warnings.empty());
+        REQUIRE_FALSE(back.slots[slotIndex(SnapshotSlot::A)].has_value());
+        REQUIRE_FALSE(back.slots[slotIndex(SnapshotSlot::B)].has_value());
+        REQUIRE_FALSE(back.active.has_value());
+
+        juce::ValueTree tree("PARAMETERS");
+        tree.appendChild(node, nullptr);
+        const juce::MemoryBlock block = toBlock(tree);
+        auto processor = makePrepared();
+        processor->setStateInformation(block.getData(), static_cast<int>(block.getSize()));
+        const SnapshotStatus status = processor->snapshotStatus();
+        REQUIRE_FALSE(status.active.has_value());
+        REQUIRE_FALSE(status.filled[slotIndex(SnapshotSlot::A)]);
+        REQUIRE(processor->currentRequest().config.environment.temperatureC == Catch::Approx(30.0));  // the settings still load
+        REQUIRE_FALSE(processor->recallSnapshot(SnapshotSlot::A).ok);                                  // and no slot is filled
+    }
+}
+
+TEST_CASE("plugin: a corrupt snapshot value keeps its default or is clamped, and the rest of the bank still loads",
+          "[plugin][snapshot][state]") {
+    Snapshot first;
+    first.values = distinctValues();
+    Snapshot second;
+    second.values = distinctValues();
+    SnapshotBank bank;
+    bank.slots[slotIndex(SnapshotSlot::A)] = first;
+    bank.slots[slotIndex(SnapshotSlot::B)] = second;
+    bank.active = SnapshotSlot::B;
+    juce::ValueTree extra = writeExtraTree(ExtraState{}, bank);
+
+    // Slot A: a width that is not a number, a height above 1, and a parameter that does not exist.
+    juce::ValueTree aNode = snapshotNode(extra, "A");
+    juce::ValueTree width = paramNode(aNode, "width");
+    juce::ValueTree height = paramNode(aNode, "height");
+    REQUIRE(width.isValid());
+    REQUIRE(height.isValid());
+    width.setProperty("value", "oops", nullptr);
+    height.setProperty("value", "1.5", nullptr);
+    juce::ValueTree bogus(kSnapshotParamNodeType);
+    bogus.setProperty("id", "bogus", nullptr);
+    bogus.setProperty("value", "0.5", nullptr);
+    aNode.appendChild(bogus, nullptr);
+
+    // Slot B: settings JSON that does not parse.
+    juce::ValueTree bNode = snapshotNode(extra, "B");
+    bNode.setProperty("environmentJson", "{not json", nullptr);
+
+    SnapshotValues defaults{};
+    defaults.fill(0.5f);
+    std::vector<std::string> warnings;
+    const SnapshotBank back = readSnapshotBank(extra, defaults, warnings);
+    REQUIRE(back.slots[slotIndex(SnapshotSlot::A)].has_value());
+    REQUIRE(back.slots[slotIndex(SnapshotSlot::B)].has_value());
+    REQUIRE(back.active == SnapshotSlot::B);
+    const Snapshot& loadedA = *back.slots[slotIndex(SnapshotSlot::A)];
+    REQUIRE(loadedA.values[snapshotIndex(ParamIndex::width)] == 0.5f);   // not a number: the default
+    REQUIRE(loadedA.values[snapshotIndex(ParamIndex::height)] == 1.0f);  // above 1: clamped to 1
+    REQUIRE(loadedA.values[snapshotIndex(ParamIndex::depth)] == first.values[snapshotIndex(ParamIndex::depth)]);
+    const Snapshot& loadedB = *back.slots[slotIndex(SnapshotSlot::B)];
+    REQUIRE(loadedB.values == second.values);
+    REQUIRE(loadedB.extra.environmentJson == "{not json");  // kept as written; reported again whenever it is used
+    REQUIRE(warnings.size() == 4);
+
+    // Through a state, the same bank loads the same way, and each slot is still usable.
+    juce::ValueTree tree("PARAMETERS");
+    tree.appendChild(extra, nullptr);
+    const juce::MemoryBlock block = toBlock(tree);
+    auto loaded = makePrepared();
+    loaded->setStateInformation(block.getData(), static_cast<int>(block.getSize()));
+    const SnapshotStatus status = loaded->snapshotStatus();
+    REQUIRE(status.filled[slotIndex(SnapshotSlot::A)]);
+    REQUIRE(status.filled[slotIndex(SnapshotSlot::B)]);
+    REQUIRE(status.active == SnapshotSlot::B);
+    REQUIRE(loaded->recallSnapshot(SnapshotSlot::A).ok);
+}
+
+TEST_CASE("plugin: a bad slot name, a repeated slot and an active slot with nothing stored are skipped with a warning",
+          "[plugin][snapshot][state]") {
+    Snapshot stored;
+    stored.values = distinctValues();
+    SnapshotBank bank;
+    bank.slots[slotIndex(SnapshotSlot::B)] = stored;
+    juce::ValueTree extra = writeExtraTree(ExtraState{}, bank);
+
+    // A snapshot in a slot called C, a second B with other settings, and an active slot that names C.
+    juce::ValueTree unknown = snapshotNode(extra, "B").createCopy();
+    unknown.setProperty("slot", "C", nullptr);
+    extra.appendChild(unknown, nullptr);
+    juce::ValueTree repeated = snapshotNode(extra, "B").createCopy();
+    repeated.setProperty("environmentJson", "{\"temperatureC\": 99.0}", nullptr);
+    extra.appendChild(repeated, nullptr);
+    extra.setProperty("activeSnapshot", "C", nullptr);
+
+    std::vector<std::string> warnings;
+    const SnapshotBank back = readSnapshotBank(extra, SnapshotValues{}, warnings);
+    REQUIRE_FALSE(back.slots[slotIndex(SnapshotSlot::A)].has_value());
+    REQUIRE(back.slots[slotIndex(SnapshotSlot::B)].has_value());
+    REQUIRE(back.slots[slotIndex(SnapshotSlot::B)]->extra.environmentJson.empty());  // the first B is the one kept
+    REQUIRE_FALSE(back.active.has_value());
+    REQUIRE(warnings.size() == 3);
 }

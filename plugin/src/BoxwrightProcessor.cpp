@@ -59,7 +59,14 @@ BoxwrightProcessor::BoxwrightProcessor(GeneratorFactory factory)
       factory_(std::move(factory)),
       apvts_(*this, nullptr, "PARAMETERS", createParameterLayout()) {
     if (!factory_) factory_ = &makeEngineGenerator;
-    for (std::size_t i = 0; i < kParamCount; ++i) raw_[i] = apvts_.getRawParameterValue(kParamIds[i]);
+    for (std::size_t i = 0; i < kParamCount; ++i) {
+        raw_[i] = apvts_.getRawParameterValue(kParamIds[i]);
+        parameters_[i] = apvts_.getParameter(kParamIds[i]);
+    }
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+        const juce::RangedAudioParameter* p = parameters_[indexOf(kSnapshotParams[k])];
+        snapshotDefaults_[k] = p != nullptr ? p->getDefaultValue() : 0.0f;
+    }
 
     // One worker for realtime, one synchronous for offline renders. Each owns its generator, because an IrEngine is not
     // thread-safe (one instance per owner).
@@ -197,17 +204,20 @@ double BoxwrightProcessor::getTailLengthSeconds() const {
 }
 
 void BoxwrightProcessor::getStateInformation(juce::MemoryBlock& destData) {
-    // PARAMS.md §2: the APVTS tree, plus one child "Extra" that carries the stateVersion and the JSON settings.
+    // PARAMS.md §2: the APVTS tree, plus one child "Extra" that carries the stateVersion, the JSON settings and the A/B snapshots
+    // (PARAMS.md §5).
     juce::ValueTree state = apvts_.copyState();
     for (int i = state.getNumChildren() - 1; i >= 0; --i) {
         if (state.getChild(i).hasType(kExtraNodeType)) state.removeChild(i, nullptr);
     }
     ExtraState extra;
+    SnapshotBank bank;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         extra = extra_;
+        bank = bank_;
     }
-    state.appendChild(writeExtraTree(extra), nullptr);
+    state.appendChild(writeExtraTree(extra, bank), nullptr);
     const std::unique_ptr<juce::XmlElement> xml(state.createXml());
     if (xml) copyXmlToBinary(*xml, destData);
 }
@@ -218,8 +228,11 @@ void BoxwrightProcessor::setStateInformation(const void* data, int sizeInBytes) 
     const juce::ValueTree tree = juce::ValueTree::fromXml(*xml);
     if (!tree.isValid() || !tree.hasType(apvts_.state.getType())) return;
 
+    // Each part that is corrupt is left out and logged; the rest of the state still loads (PARAMS.md §2, §5).
     std::vector<std::string> warnings;
-    const ExtraState extra = readExtraTree(tree.getChildWithName(kExtraNodeType), warnings);
+    const juce::ValueTree extraNode = tree.getChildWithName(kExtraNodeType);
+    const ExtraState extra = readExtraTree(extraNode, warnings);
+    const SnapshotBank bank = readSnapshotBank(extraNode, snapshotDefaults_, warnings);
     for (const auto& warning : warnings) juce::Logger::writeToLog("Boxwright: " + juce::String(warning));
 
     // The Extra child stays out of the APVTS tree; getStateInformation writes it back from extra_.
@@ -232,8 +245,10 @@ void BoxwrightProcessor::setStateInformation(const void* data, int sizeInBytes) 
         std::lock_guard<std::mutex> lock(stateMutex_);
         extra_ = extra;
         parsed_ = parseExtra(extra_);
+        bank_ = bank;
         ++extraRevision_;
     }
+    updateSnapshotStatus();
 }
 
 juce::AudioProcessorParameter* BoxwrightProcessor::getBypassParameter() const {
@@ -266,12 +281,16 @@ void BoxwrightProcessor::drainOutcomes() {
 }
 
 std::vector<PendingEvent> BoxwrightProcessor::takePendingEvents() {
+    // A parameter can move at any time, so 'differs' is checked here, on the message thread, before the due events are taken.
+    updateSnapshotStatus();
+
     std::shared_ptr<const bw::IrResult> result;
     std::uint64_t generation = 0;
     double sampleRate = 0.0;
     bool wantGeometry = false;
     CabinetConfig geometryConfig;
     StatusInfo status;
+    SnapshotStatus snapshots;
     Due due;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
@@ -281,6 +300,7 @@ std::vector<PendingEvent> BoxwrightProcessor::takePendingEvents() {
         wantGeometry = due_.geometry && lastValid_.has_value();
         if (wantGeometry) geometryConfig = lastValid_->config;
         status = status_;
+        snapshots = snapshotStatus_;
         due = due_;
         due_ = Due{};
     }
@@ -292,12 +312,13 @@ std::vector<PendingEvent> BoxwrightProcessor::takePendingEvents() {
         out.push_back(PendingEvent{juce::Identifier{"diagnostics"}, diagnosticsPayload(*result, generation)});
     }
     if (due.ir && result) out.push_back(PendingEvent{juce::Identifier{"ir"}, irPayload(result->ir, sampleRate, generation)});
+    if (due.snapshots) out.push_back(PendingEvent{juce::Identifier{"snapshots"}, snapshotsPayload(snapshots)});
     return out;
 }
 
 void BoxwrightProcessor::requestAllEvents() {
     std::lock_guard<std::mutex> lock(stateMutex_);
-    due_ = Due{true, true, true, true};
+    due_ = Due{true, true, true, true, true};
 }
 
 void BoxwrightProcessor::useTypicalSize() {
@@ -335,6 +356,117 @@ void BoxwrightProcessor::setParametersAsGesture(std::initializer_list<std::pair<
     }
     for (const auto& change : changes) {
         if (auto* p = apvts_.getParameter(kParamIds[indexOf(change.first)])) p->endChangeGesture();
+    }
+}
+
+SnapshotReply BoxwrightProcessor::storeSnapshot(SnapshotSlot slot) {
+    // Message thread only (PARAMS.md §5). Nothing is built and no parameter moves: the slot takes the current values as they are.
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        Snapshot snapshot;
+        snapshot.values = currentSnapshotValues();
+        snapshot.extra = extra_;
+        bank_.slots[slotIndex(slot)] = std::move(snapshot);
+        bank_.active = slot;
+    }
+    updateSnapshotStatus();
+    return SnapshotReply{true, slot, {}};
+}
+
+SnapshotReply BoxwrightProcessor::recallSnapshot(SnapshotSlot slot) {
+    std::optional<Snapshot> stored;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        stored = bank_.slots[slotIndex(slot)];
+    }
+    if (!stored) {
+        return SnapshotReply{false, slot,
+                             std::string("Slot ") + snapshotSlotName(slot) + " is empty; store the current settings there first."};
+    }
+
+    // The parameters first, one gesture each (PARAMS.md §5). Then the Extra strings, through the same fields a state load sets. The
+    // message thread cannot run the timer in between, so one refreshNow() asks for the one IR the whole recall needs.
+    setSnapshotValuesAsGesture(stored->values);
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        extra_ = stored->extra;
+        parsed_ = parseExtra(extra_);
+        ++extraRevision_;
+        bank_.active = slot;
+    }
+    refreshNow();
+    updateSnapshotStatus();
+    return SnapshotReply{true, slot, {}};
+}
+
+SnapshotReply BoxwrightProcessor::toggleSnapshot() {
+    SnapshotSlot target = SnapshotSlot::A;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        target = toggleTargetLocked();
+    }
+    // A toggle recalls and stores nothing, so an edit made since the active snapshot was stored is dropped (PARAMS.md §5).
+    return recallSnapshot(target);
+}
+
+SnapshotStatus BoxwrightProcessor::snapshotStatus() const {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    return snapshotStatusLocked();
+}
+
+void BoxwrightProcessor::setSnapshotValuesAsGesture(const SnapshotValues& values) {
+    // One gesture per parameter, begun before any value is set and ended after, as setParametersAsGesture does. The values are
+    // normalised, so each one is set exactly as it was stored (no conversion from plain units).
+    for (const ParamIndex i : kSnapshotParams) {
+        if (auto* p = parameters_[indexOf(i)]) p->beginChangeGesture();
+    }
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+        if (auto* p = parameters_[indexOf(kSnapshotParams[k])]) p->setValueNotifyingHost(values[k]);
+    }
+    for (const ParamIndex i : kSnapshotParams) {
+        if (auto* p = parameters_[indexOf(i)]) p->endChangeGesture();
+    }
+}
+
+SnapshotValues BoxwrightProcessor::currentSnapshotValues() const noexcept {
+    SnapshotValues out{};
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+        const juce::RangedAudioParameter* p = parameters_[indexOf(kSnapshotParams[k])];
+        const float value = p != nullptr ? p->getValue() : snapshotDefaults_[k];
+        out[k] = std::isfinite(value) ? value : snapshotDefaults_[k];
+    }
+    return out;
+}
+
+SnapshotStatus BoxwrightProcessor::snapshotStatusLocked() const {
+    SnapshotStatus status;
+    status.active = bank_.active;
+    for (std::size_t s = 0; s < kSnapshotSlotCount; ++s) status.filled[s] = bank_.slots[s].has_value();
+    if (bank_.active) {
+        const std::optional<Snapshot>& stored = bank_.slots[slotIndex(*bank_.active)];
+        if (stored) {
+            status.differs = snapshotValuesDiffer(currentSnapshotValues(), stored->values) || extraDiffers(extra_, stored->extra);
+        }
+    }
+    return status;
+}
+
+SnapshotSlot BoxwrightProcessor::toggleTargetLocked() const {
+    if (bank_.active) return *bank_.active == SnapshotSlot::A ? SnapshotSlot::B : SnapshotSlot::A;
+    // Nothing is active yet: A, unless A is empty and B holds a snapshot. The page's toggle follows the same rule (snapshot-model.js).
+    const bool aFilled = bank_.slots[slotIndex(SnapshotSlot::A)].has_value();
+    const bool bFilled = bank_.slots[slotIndex(SnapshotSlot::B)].has_value();
+    return (aFilled || !bFilled) ? SnapshotSlot::A : SnapshotSlot::B;
+}
+
+void BoxwrightProcessor::updateSnapshotStatus() {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    const SnapshotStatus next = snapshotStatusLocked();
+    const bool same = next.active == snapshotStatus_.active && next.filled == snapshotStatus_.filled &&
+                      next.differs == snapshotStatus_.differs;
+    if (!same) {
+        snapshotStatus_ = next;
+        due_.snapshots = true;
     }
 }
 

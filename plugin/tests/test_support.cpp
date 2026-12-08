@@ -60,12 +60,16 @@ RenderRequest validRequest(int irLengthChoice) {
     return makeRenderRequest(values, ParsedExtra{}, 48000.0);
 }
 
+// A sound that is non-default in every parameter and also valid to build. The 4x12 layout (index 2) needs its four
+// 12-inch cutouts to fit on the baffle with wallThickness to spare (bw::validate, core/src/config/layouts.cpp), which
+// the earlier 40 x 36 x 22 cm cabinet did not allow. The sizes are the 4x12 typical size, 76 x 76 x 36 cm
+// (defaultCabinetSize), and each lies inside its range in PARAMS.md §1.
 const std::array<ParamSetting, kParamCount>& nonDefaultSettings() {
     static const std::array<ParamSetting, kParamCount> settings{{
         {"layout", 2.0f},
-        {"width", 40.0f},
-        {"height", 36.0f},
-        {"depth", 22.0f},
+        {"width", 76.0f},
+        {"height", 76.0f},
+        {"depth", 36.0f},
         {"wallThickness", 12.0f},
         {"baffleThickness", 15.0f},
         {"backThickness", 9.0f},

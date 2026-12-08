@@ -1,10 +1,15 @@
-// ExtraState.cpp: the Extra node of the state XML (PARAMS.md §2). JSON is read with nlohmann::json and the core readers,
-// so a state written by the plugin reads the same in the CLI.
+// ExtraState.cpp: the Extra node of the state XML (PARAMS.md §2) and the A/B snapshot bank inside it (PARAMS.md §5). JSON is
+// read with nlohmann::json and the core readers, so a state written by the plugin reads the same in the CLI.
 #include "ExtraState.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <exception>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -147,7 +152,103 @@ void parseModelOptions(const ExtraState& state, ParsedExtra& out) {
     readBool(j, "enablePanels", m.enablePanels, e);
 }
 
+// A snapshot value is written as a JSON number. A float widened to double is written in the shortest form that reads back as
+// that double, so reading it gives the same float back: a stored value returns exactly (PARAMS.md §5).
+std::string valueText(float value) {
+    return Json(static_cast<double>(value)).dump();
+}
+
+// The index of a snapshot parameter by its ID, or nothing for an ID that is not one of the 31.
+std::optional<std::size_t> snapshotIndexOf(const std::string& id) {
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+        if (id == kParamIds[indexOf(kSnapshotParams[k])]) return k;
+    }
+    return std::nullopt;
+}
+
+// True for an ID that names a parameter which is not part of a snapshot (mix, outputGain, bypass).
+bool isExcludedParamId(const std::string& id) {
+    for (std::size_t i = 0; i < kParamCount; ++i) {
+        if (id == kParamIds[i] && !isSnapshotParameter(static_cast<ParamIndex>(i))) return true;
+    }
+    return false;
+}
+
+// A stored value: a JSON number in 0–1 (PARAMS.md §5). Text that is not a number keeps the default, and a number outside
+// 0–1 is clamped to the nearest end.
+float readValue(const std::string& text, const std::string& where, const std::string& id, float fallback,
+                std::vector<std::string>& warnings) {
+    std::optional<double> number;
+    try {
+        const Json j = Json::parse(text);
+        if (j.is_number()) number = j.get<double>();
+    } catch (const std::exception&) {
+        // Not JSON, so `number` stays empty and the default is used below.
+    }
+    if (!number || !std::isfinite(*number)) {
+        warnings.push_back(where + ": " + id + " is not a number, so its default is used");
+        return fallback;
+    }
+    if (*number < 0.0 || *number > 1.0) {
+        warnings.push_back(where + ": " + id + " is outside 0-1, so it is clamped");
+        *number = std::clamp(*number, 0.0, 1.0);
+    }
+    return static_cast<float>(*number);
+}
+
+// One Snapshot node (PARAMS.md §5). Each part loads as far as it is valid, and each part that is not adds a warning.
+Snapshot readSnapshot(const juce::ValueTree& node, const SnapshotValues& defaults, const std::string& where,
+                      std::vector<std::string>& warnings) {
+    Snapshot snapshot;
+    snapshot.values = defaults;
+    snapshot.extra.customSpeakerJson = fromJuce(node.getProperty("customSpeakerJson"));
+    snapshot.extra.customDriversJson = fromJuce(node.getProperty("customDriversJson"));
+    snapshot.extra.environmentJson = fromJuce(node.getProperty("environmentJson"));
+    snapshot.extra.modelOptionsJson = fromJuce(node.getProperty("modelOptionsJson"));
+
+    // The strings are kept as they are and checked here, so a corrupt one is reported when it loads. A recall hands them to the
+    // same parser as the live state, which reports them on the status again.
+    const ParsedExtra parsed = parseExtra(snapshot.extra);
+    for (const auto& error : parsed.customSpeakerErrors) warnings.push_back(where + ": " + error);
+    for (const auto& error : parsed.customDriverErrors) warnings.push_back(where + ": " + error);
+    for (const auto& error : parsed.settingsErrors) warnings.push_back(where + ": " + error);
+
+    std::array<bool, kSnapshotParamCount> seen{};
+    for (int i = 0; i < node.getNumChildren(); ++i) {
+        const juce::ValueTree param = node.getChild(i);
+        if (!param.hasType(kSnapshotParamNodeType)) continue;
+        const std::string id = fromJuce(param.getProperty("id"));
+        const std::optional<std::size_t> k = snapshotIndexOf(id);
+        if (!k) {
+            const std::string what = isExcludedParamId(id) ? id + " is not part of a snapshot" : "unknown parameter " + id;
+            warnings.push_back(where + ": " + what + ", so it is ignored");
+            continue;
+        }
+        if (seen[*k]) {
+            warnings.push_back(where + ": " + id + " appears twice, so the first is kept");
+            continue;
+        }
+        seen[*k] = true;
+        snapshot.values[*k] = readValue(fromJuce(param.getProperty("value")), where, id, defaults[*k], warnings);
+    }
+    const auto missing = static_cast<std::size_t>(std::count(seen.begin(), seen.end(), false));
+    if (missing > 0) {
+        warnings.push_back(where + ": " + std::to_string(missing) + " parameter(s) missing, so their defaults are used");
+    }
+    return snapshot;
+}
+
 }  // namespace
+
+const char* snapshotSlotName(SnapshotSlot slot) noexcept {
+    return slot == SnapshotSlot::B ? "B" : "A";
+}
+
+std::optional<SnapshotSlot> snapshotSlotFromName(const std::string& name) {
+    if (name == "A") return SnapshotSlot::A;
+    if (name == "B") return SnapshotSlot::B;
+    return std::nullopt;
+}
 
 ExtraState withCustomSpeaker(ExtraState state, const bw::SpeakerPreset& speaker) {
     Json j;
@@ -157,12 +258,35 @@ ExtraState withCustomSpeaker(ExtraState state, const bw::SpeakerPreset& speaker)
 }
 
 juce::ValueTree writeExtraTree(const ExtraState& state) {
+    return writeExtraTree(state, SnapshotBank{});
+}
+
+juce::ValueTree writeExtraTree(const ExtraState& state, const SnapshotBank& bank) {
     juce::ValueTree extra(kExtraNodeType);
     extra.setProperty("stateVersion", kStateVersion, nullptr);
     extra.setProperty("customSpeakerJson", toJuce(state.customSpeakerJson), nullptr);
     extra.setProperty("customDriversJson", toJuce(state.customDriversJson), nullptr);
     extra.setProperty("environmentJson", toJuce(state.environmentJson), nullptr);
     extra.setProperty("modelOptionsJson", toJuce(state.modelOptionsJson), nullptr);
+    if (bank.active) extra.setProperty("activeSnapshot", juce::String(snapshotSlotName(*bank.active)), nullptr);
+
+    for (std::size_t s = 0; s < kSnapshotSlotCount; ++s) {
+        const std::optional<Snapshot>& stored = bank.slots[s];
+        if (!stored) continue;
+        juce::ValueTree node(kSnapshotNodeType);
+        node.setProperty("slot", juce::String(snapshotSlotName(static_cast<SnapshotSlot>(s))), nullptr);
+        node.setProperty("customSpeakerJson", toJuce(stored->extra.customSpeakerJson), nullptr);
+        node.setProperty("customDriversJson", toJuce(stored->extra.customDriversJson), nullptr);
+        node.setProperty("environmentJson", toJuce(stored->extra.environmentJson), nullptr);
+        node.setProperty("modelOptionsJson", toJuce(stored->extra.modelOptionsJson), nullptr);
+        for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+            juce::ValueTree param(kSnapshotParamNodeType);
+            param.setProperty("id", juce::String(kParamIds[indexOf(kSnapshotParams[k])]), nullptr);
+            param.setProperty("value", toJuce(valueText(stored->values[k])), nullptr);
+            node.appendChild(param, nullptr);
+        }
+        extra.appendChild(node, nullptr);
+    }
     return extra;
 }
 
@@ -181,8 +305,60 @@ ExtraState readExtraTree(const juce::ValueTree& extra, std::vector<std::string>&
     return state;
 }
 
+SnapshotBank readSnapshotBank(const juce::ValueTree& extra, const SnapshotValues& defaults, std::vector<std::string>& warnings) {
+    SnapshotBank bank;
+    if (!extra.isValid()) return bank;
+    // Read as readExtraTree reads it: the version is stored as text.
+    const int version = extra.getProperty("stateVersion").toString().getIntValue();
+    if (version < kFirstSnapshotVersion) return bank;
+
+    for (int i = 0; i < extra.getNumChildren(); ++i) {
+        const juce::ValueTree node = extra.getChild(i);
+        if (!node.hasType(kSnapshotNodeType)) continue;
+        const std::string name = fromJuce(node.getProperty("slot"));
+        const std::optional<SnapshotSlot> slot = snapshotSlotFromName(name);
+        if (!slot) {
+            warnings.push_back("snapshot \"" + name + "\" is not a slot (A or B), so it is ignored");
+            continue;
+        }
+        const std::string where = std::string("snapshot ") + snapshotSlotName(*slot);
+        std::optional<Snapshot>& target = bank.slots[slotIndex(*slot)];
+        if (target) {
+            warnings.push_back(where + " appears twice, so the first is kept");
+            continue;
+        }
+        target = readSnapshot(node, defaults, where, warnings);
+    }
+
+    const std::string active = fromJuce(extra.getProperty("activeSnapshot"));
+    if (!active.empty()) {
+        const std::optional<SnapshotSlot> slot = snapshotSlotFromName(active);
+        if (slot && bank.slots[slotIndex(*slot)]) {
+            bank.active = slot;
+        } else {
+            warnings.push_back("activeSnapshot \"" + active + "\" names no stored snapshot, so none is active");
+        }
+    }
+    return bank;
+}
+
+bool snapshotValuesDiffer(const SnapshotValues& current, const SnapshotValues& stored) noexcept {
+    for (std::size_t k = 0; k < kSnapshotParamCount; ++k) {
+        const double distance = static_cast<double>(current[k]) - static_cast<double>(stored[k]);
+        // Written this way so that NaN counts as a difference.
+        if (!(std::fabs(distance) <= kSnapshotSameTolerance)) return true;
+    }
+    return false;
+}
+
+bool extraDiffers(const ExtraState& current, const ExtraState& stored) {
+    return current.customSpeakerJson != stored.customSpeakerJson || current.customDriversJson != stored.customDriversJson ||
+           current.environmentJson != stored.environmentJson || current.modelOptionsJson != stored.modelOptionsJson;
+}
+
 void migrateExtraState(int fromVersion, ExtraState& /*state*/, std::vector<std::string>& warnings) {
-    // Version 1 is the first layout, so versions 0 and 1 need no conversion. Later versions add steps here.
+    // Version 1 is the first layout, so versions 0 and 1 need no conversion of the strings. Version 2 added the snapshot bank,
+    // which readSnapshotBank leaves empty for them. Later versions add steps here.
     if (fromVersion > kStateVersion) {
         warnings.push_back("state written by a newer Boxwright (stateVersion " + std::to_string(fromVersion) +
                            "): loading the fields this version knows");

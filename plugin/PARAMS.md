@@ -3,7 +3,7 @@
 Normative for `/plugin` (C++, APVTS + `ParamMapper`) and `/plugin/web` (UI). Both sides use exactly these IDs.
 UI units are the units in the table; `ParamMapper` converts to SI (`CabinetConfig`, `core/include/boxwright/config/cabinet_config.hpp`) and is the **only** place that does so. Defaults equal `bw::presets::defaultConfig()` converted to UI units (the plugin asserts this in a unit test).
 
-Parameter version: `stateVersion = 1`. IDs are stable forever; new parameters are appended, never renamed.
+Parameter version: `stateVersion = 2` (version 2 adds the A/B snapshots of §5). IDs are stable forever; new parameters are appended, never renamed.
 
 ## 1. Automatable parameters (APVTS)
 
@@ -46,11 +46,11 @@ Float = `AudioParameterFloat` (range, step 0 unless given). Choice = `AudioParam
 | `mix` | Float | 0 – 100 | % | dry/wet in the processor |
 | `bypass` | Bool | | – | host bypass parameter |
 
-Not automatable (state tree only): temperature (°C, default 20), static pressure, model options (`ModelOptions`), custom driver positions (layout Custom), custom speaker preset data, A/B snapshots.
+Not automatable (state tree only): temperature (°C, default 20), static pressure, model options (`ModelOptions`), custom driver positions (layout Custom), custom speaker preset data, A/B snapshots (§5).
 
 ## 2. State
 
-`getStateInformation` writes one XML: the APVTS tree plus child `Extra` with attributes `stateVersion`, `customSpeakerJson` (the full `SpeakerPreset` as JSON via the core `config/json` writer), `customDriversJson`, `environmentJson`, `modelOptionsJson`. Loading an older `stateVersion` runs the migration chain; unknown future versions load what they can and log a warning.
+`getStateInformation` writes one XML: the APVTS tree plus child `Extra` with attributes `stateVersion`, `customSpeakerJson` (the full `SpeakerPreset` as JSON via the core `config/json` writer), `customDriversJson`, `environmentJson`, `modelOptionsJson`, and `activeSnapshot` (`A` or `B`; the attribute is absent when no slot is active). `Extra` also has one child `Snapshot` per filled slot (§5): attributes `slot` (`A` or `B`), `customSpeakerJson`, `customDriversJson`, `environmentJson`, `modelOptionsJson` (the same strings as the main `Extra`), and one child `Param` per snapshot parameter with attributes `id` and `value` (the normalised value as a JSON number, §5). Version 2 added the `Snapshot` children and `activeSnapshot`. Version 1 has neither and loads with both slots empty, with no warning. Loading an older `stateVersion` runs the migration chain; unknown future versions load what they can and log a warning.
 
 ## 3. Layout switching
 
@@ -68,6 +68,7 @@ Events C++ → JS (`emitEventIfBrowserIsVisible`, JSON payloads, at most 30 per 
 | `ir` | `{ generation, sampleRate, samples:[...] }` (decimated to ≤ 2048 points for display) |
 | `geometry` | `{ width, height, depth, wall, baffle, back, backType, openingWidth, openingHeight, openingCenterY, cutoutRadius, mounting, drivers:[{x,y,coneRadius,depth,apexZ}], mic:{x,y,z,axis:[x,y,z]} }` lengths in metres, cabinet frame (MODEL §0); `backType` ∈ `"closed"|"open"|"halfOpen"`, `mounting` ∈ `"front"|"rear"` (names, not indices); `apexZ` = dust-cap apex z (negative: behind the baffle front plane) — for the 3D view |
 | `status` | `{ state: "idle"|"generating"|"invalid", errors:[...], speakerName, speakerProvenance, micName, generic:true|false }` |
+| `snapshots` | `{ active: "A"|"B"|null, filled: { A: bool, B: bool }, differs: bool }`; sent when it changes, and in reply to `requestState` (§5) |
 
 Native functions JS → C++ (`withNativeFunction`):
 
@@ -75,11 +76,55 @@ Native functions JS → C++ (`withNativeFunction`):
 |---|---|---|
 | `exportIr` | `{ sampleRate, length, format: "wav24"|"wav32f" }` | opens a save dialog; `{ ok, path, error }` |
 | `useTypicalSize` | `{}` | sets width/height/depth parameters from `defaultCabinetSize(layout)` |
-| `requestState` | `{}` | re-emits `diagnostics`, `ir`, `geometry`, `status` |
+| `requestState` | `{}` | re-emits `diagnostics`, `ir`, `geometry`, `status`, `snapshots` |
 | `setMicPosition` | `{ offsetX, offsetY, distance }` (cm) | sets the three parameters as one gesture (3D gizmo drag) |
+| `storeSnapshot` | `{ slot: "A"\|"B" }` | copies the current settings into the slot and makes it active (§5); `{ ok, slot, error }` |
+| `recallSnapshot` | `{ slot: "A"\|"B" }` | applies the slot: its parameters as one gesture each, then its Extra settings (§5); `{ ok, slot, error }`, refused for an empty slot |
+| `toggleSnapshot` | `{}` | recalls the other slot (§5); `{ ok, slot, error }`, where `slot` is the slot recalled |
 
 The UI must also run in a plain browser (`plugin/web/index.html` served by any static server, e.g. `python3 -m http.server` — ES modules do not load from `file://`) with a mock backend (`mock.js`) that provides the same relays/events with canned data, so it can be developed and screenshotted without a host.
 
 Plugin shell obligations: serve JUCE 8's own `index.js` and `check_native_interop.js` (from `juce_gui_extra/native/javascript/`) at `juce/` next to `index.html`, plus every file under `plugin/web/` except `tests/`, `docs/`, `package.json`.
 
 Note on the default mic (rear-loaded, 2 cm in front of the dust cap): the capsule then sits inside the cutout, behind the baffle front plane. That is the interior case of MODEL §4.2/§8.1 and is intended, not a UI bug.
+
+## 5. A/B snapshots
+
+Two slots, A and B, each hold one snapshot of the sound. The host keeps both, saves them in the state (§2), and tells the page what they hold through the `snapshots` event (§4). The page keeps no copy of its own.
+
+**What a snapshot holds.** The 31 parameters of §1 that shape the IR, stored as normalised values (0–1, the host's scale: the APVTS normalised value, `getValue()`; a choice as index ÷ (count − 1); a toggle as 0 or 1). It also holds the four Extra settings of §2 (`customSpeakerJson`, `customDriversJson`, `environmentJson`, `modelOptionsJson`) as the same strings. The three parameters left out are output and monitoring controls, not part of the IR:
+
+| Parameter | Why it is not in a snapshot |
+|---|---|
+| `mix` | dry/wet in the processor (§1), not part of the IR |
+| `outputGain` | post-convolution gain in the processor (§1), not part of the IR |
+| `bypass` | host bypass (§1), not a sound setting |
+
+**Operations.** All of them run on the message thread. The audio thread never reads the slots, and nothing on the audio path allocates, frees or locks because of them.
+
+- *Store* (`storeSnapshot`) copies the current settings into the slot and makes the slot active. It builds nothing and changes no parameter.
+- *Recall* (`recallSnapshot`) sets each of the 31 parameters to its stored value, one gesture per parameter as `setMicPosition` does, then sets the four Extra settings to the stored ones, through the same fields a state load sets, so the engine configuration follows them. The slot becomes active. The whole change makes one IR request, so the worker coalesces it into one build; a recall that changes nothing makes no request. An empty slot is refused.
+- *Toggle* (`toggleSnapshot`) recalls the other slot: with A active, B; with B active, A; with none active, A if A holds a snapshot or if neither does, and B otherwise. An empty target is refused.
+
+Only *store* writes a slot, so *recall* and *toggle* never store anything. They do not store the edits they replace either: changes made since the active slot was stored are discarded. `differs` tells the page when that is the case.
+
+Replies are `{ ok, slot, error }`. `slot` names the slot the operation was for (the slot recalled, for a toggle), and `error` is empty when `ok` is true. A slot name other than `A` or `B` is refused with `ok` false, an empty `slot` and the error `Unknown snapshot slot.`
+
+**Differs.** `differs` is true when a slot is active and the current settings do not match it. When no slot is active, `differs` is false. A parameter matches when its normalised value is within 1e-5 of the stored one, because the host stores 32-bit floats and a recall can land one rounding step away. The Extra settings match only when their strings are identical. Changing a parameter after a store or recall makes `differs` true, and it clears when the settings match again or when another store, recall or toggle makes a slot active.
+
+**Persistence.** Snapshots are saved in the state as described in §2. Each value is written as a JSON number: the 32-bit float widened to a double and written in the shortest text that reads back as that double. Reading it gives back the same float, exactly. The text does not depend on the locale.
+
+**Loading.** Unknown or corrupt snapshot data does not stop a load. The rest loads, and each problem is logged as a warning with the `Boxwright: ` prefix:
+- an unknown slot name: that snapshot is ignored;
+- a slot given twice: the first is kept;
+- an unknown parameter ID, or one this section leaves out (`mix`, `outputGain`, `bypass`): ignored;
+- a parameter given twice in one snapshot: the first is kept;
+- a value that is not a number (not JSON, or not a JSON number): the default is used;
+- a value outside 0–1: clamped;
+- a parameter missing from a snapshot: the default is used;
+- an Extra string that the Extra parser reports errors for: kept as it is, and logged;
+- an `activeSnapshot` that does not name a filled slot: no slot is active.
+
+A state with `stateVersion` 0 or 1 has no snapshots. Both slots load empty, with no warning.
+
+**Page.** The panel shows each slot as `empty`, `stored`, `active`, or `changed` (the active slot whose settings have moved). It sends the three natives and redraws from the `snapshots` event, not from the replies. The mock (`plugin/web/mock.js`) follows these rules with normalised values, but it has no Extra settings, so its snapshots hold the 31 parameters only.

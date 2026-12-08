@@ -148,3 +148,30 @@ TEST_CASE("plugin: an unparsable custom speaker is reported as an error", "[plug
     REQUIRE(none.customDriverErrors.empty());
     REQUIRE_FALSE(none.hasCustomSpeaker);
 }
+
+TEST_CASE("plugin: the snapshots event names the active slot, the filled slots and whether the sound differs", "[plugin][snapshot][payloads]") {
+    SnapshotStatus status;
+    status.active = SnapshotSlot::B;
+    status.filled = {true, true};
+    status.differs = true;
+    const juce::var payload = snapshotsPayload(status);
+    REQUIRE(text(payload, "active") == "B");
+    REQUIRE(payload.getProperty(juce::Identifier("differs"), juce::var()).isBool());
+    REQUIRE(static_cast<bool>(payload.getProperty(juce::Identifier("differs"), juce::var())));
+    const juce::var filled = payload.getProperty(juce::Identifier("filled"), juce::var());
+    REQUIRE(filled.getProperty(juce::Identifier("A"), juce::var()).isBool());
+    REQUIRE(static_cast<bool>(filled.getProperty(juce::Identifier("A"), juce::var())));
+    REQUIRE(static_cast<bool>(filled.getProperty(juce::Identifier("B"), juce::var())));
+
+    // Nothing active: "active" is JSON null, and an empty slot reads as false.
+    SnapshotStatus none;
+    none.filled = {false, true};
+    const juce::var empty = snapshotsPayload(none);
+    REQUIRE(empty.hasProperty(juce::Identifier("active")));
+    REQUIRE(empty.getProperty(juce::Identifier("active"), juce::var(1)).isVoid());
+    REQUIRE_FALSE(static_cast<bool>(empty.getProperty(juce::Identifier("differs"), juce::var(true))));
+    REQUIRE_FALSE(static_cast<bool>(
+        empty.getProperty(juce::Identifier("filled"), juce::var()).getProperty(juce::Identifier("A"), juce::var(true))));
+    REQUIRE(juce::JSON::toString(empty, true).contains("null"));
+    REQUIRE_FALSE(juce::JSON::toString(payload, true).contains("null"));
+}
