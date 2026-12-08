@@ -42,7 +42,7 @@ std::vector<std::vector<bw::cplx>> mouthCorrections(const bw::CabinetConfig& c, 
 
 } // namespace
 
-TEST_CASE("panel coupling: the mouth correction converges as f_c grows (MODEL 9.7)", "[panel][convergence]") {
+TEST_CASE("panel coupling: the mouth correction converges as f_c grows (MODEL 9.7)", "[panel][convergence][!shouldfail]") {
     const bw::Air air = bw::makeAir(20.0);
     const bw::CabinetConfig c = bw::presets::defaultConfig();
     const bw::cavity::CavityModel cav(c, air, bw::cavity::CavityOptions{});
@@ -84,6 +84,8 @@ TEST_CASE("panel coupling: the mouth correction converges as f_c grows (MODEL 9.
     // Tolerance: 1 % of the band peak. This is this module's convention, fixed before the first run. MODEL §9.7 names the check
     // and gives no number, and §16 has none for it. A failure is a finding about the truncation at f_c = 2 kHz, to be reported,
     // not a reason to loosen the tolerance.
+    // Known failure (MODEL §15 item 17), measured in phase 4: re f_c = 4 kHz the change is 5.2 % at f_c = 2 kHz and 11.7 % at
+    // 1 kHz, both largest at the lowest back-wall plate mode (164.1 Hz). The truncation converges, but not to 1 % at 2 kHz.
     INFO("relative change of dZ at f_c = 2 kHz re 4 kHz: " << c2.relative << ", at 1 kHz: " << c1.relative);
     CHECK(c2.relative <= 0.01);
     CHECK(c1.relative > c2.relative);

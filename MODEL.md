@@ -477,7 +477,7 @@ summed over the bins. It is a diagnostic and does not enter the IR. The lowest t
 
 ### 9.7 Validity, limits and checks
 
-- **Coupled sets.** Modes above $f_c=2$ kHz are excluded from the coupling sets (not from the cavity). The truncation is checked by changing $f_c$ (`[panel][convergence]`).
+- **Coupled sets.** Modes above $f_c=2$ kHz are excluded from the coupling sets (not from the cavity). The truncation is checked by changing $f_c$ (`[panel][convergence]`, a known failure against its 1 % tolerance; 11.7 % at f_c = 1 kHz).
 - **Exterior radiation.** The monopole term is the net-volume radiation of each wall. It is accurate for $kL\lesssim1$, i.e. roughly $f\lesssim c/(2\pi L)\approx 90$ Hz for a 0.6 m wall. Above that, zero-net-volume modes radiate nothing in this model and the damping of the others is inaccurate. The next model up is the modal radiation-impedance matrix from the Rayleigh double integral. It is not implemented in phase 4 (§15).
 - **Baffle edges.** The net-volume monopole gives the edge diffraction of the baffle's velocity distribution only approximately (§9.4).
 - **Plates.** Thin-plate Kirchhoff theory with $h\ll\lambda_{bending}$ (§14).
@@ -618,8 +618,8 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 22. **Cutouts and openings** are integrated over the wall minus its cutouts by polar quadrature (§9.1), not on a grid mask. A cutout or opening that does not lie inside its wall is rejected: the engine then keeps the walls rigid and reports `panels: wall geometry rejected`.
 23. **Equal-area radius.** The exterior impedance $Z_a$ of each wall is that of a baffled piston of equal area $a=\sqrt{wh/\pi}$ (§9.2), and the edge paths use the same radius in their grazing directivity (§9.4). The rectangular wall is replaced by that disk for these terms, and the error of the replacement is not estimated.
 24. **Microphone behind the baffle plane.** For a microphone at $z\le0$, inside the cabinet, the panel field of §9.4 is not evaluated. The walls still load the cavity (ΔZ and ξ) and f_pan is still reported, and the engine warns. The default microphone (2 cm from the dust cap) lies there for the default cabinet, at z = −40.9 mm, so the default IR carries no panel radiation.
+25. **Front waveguide discretisation** (§4.2): at the default $N_s = 28$ stair sections the front transfer T of a 12" rear-loaded driver is within about 1.5 dB of the converged (896-section) solution, worst near 12 kHz; 0.2 dB needs about 450 sections (measured 11× the construction cost). The section-count convergence test (28 → 56 within 0.2 dB / 2°) is therefore a known failure. An area-overlap junction remap was tried and rejected: it made the 56→112 steps smaller but moved the default 0.9 dB further from the converged answer. Open item: a cheaper per-section solve or a higher-order wall discretisation.
 
-14. **Front waveguide discretisation** (§4.2): at the default $N_s = 28$ stair sections the front transfer T of a 12" rear-loaded driver is within about 1.5 dB of the converged (896-section) solution, worst near 12 kHz; 0.2 dB needs about 450 sections (measured 11× the construction cost). The section-count convergence test (28 → 56 within 0.2 dB / 2°) is therefore a known failure. An area-overlap junction remap was tried and rejected: it made the 56→112 steps smaller but moved the default 0.9 dB further from the converged answer. Open item: a cheaper per-section solve or a higher-order wall discretisation.
 ---
 
 ## 16. Validation tests (all automated in `/core/tests`)
