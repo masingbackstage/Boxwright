@@ -142,7 +142,16 @@ void BoxwrightEditor::createWebView() {
 
     // Native functions arrive on the message thread (PARAMS.md §4). The page comes from the bundle only: no allowed origin is
     // set, so no other origin reaches the resource provider or the native functions.
+    // Windows: the default backend is the legacy IE control, which cannot serve the page from the resource provider (it
+    // shows "cannot reach https://juce.backend"), so WebView2 is requested explicitly. WebView2 also needs a writable user
+    // data folder; its default is next to the host's executable, which is read-only under Program Files.
     Browser::Options options = Browser::Options{}
+                                   .withBackend(Browser::Options::Backend::webview2)
+                                   .withWinWebView2Options(
+                                       Browser::Options::WinWebView2{}.withUserDataFolder(
+                                           juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                                               .getChildFile("Boxwright")
+                                               .getChildFile("WebView2")))
                                    .withNativeIntegrationEnabled()
                                    .withResourceProvider(makeWebResourceProvider())
                                    .withNativeFunction("exportIr",
