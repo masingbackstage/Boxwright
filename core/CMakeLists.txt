@@ -20,12 +20,14 @@ bw_module(config  DEPS bw_math nlohmann_json::nlohmann_json)
 bw_module(driver     DEPS bw_config)
 bw_module(radiation  DEPS bw_math)
 bw_module(cavity     DEPS bw_config bw_radiation bw_eigen)
+# Panels (phase 4, MODEL §9): plate modes, coupling and radiation of the six walls; uses the cavity's coupling interface.
+bw_module(panel      DEPS bw_config bw_radiation bw_cavity bw_eigen)
 bw_module(structure  DEPS bw_config bw_eigen)
 bw_module(waveguide  DEPS bw_config bw_radiation bw_structure bw_eigen)
 bw_module(mic        DEPS bw_config bw_radiation)
 # Breakup fitting tool (MODEL §3.5): a driver-alone forward model composed from the modules above; no solve dependency.
 bw_module(fit        DEPS bw_config bw_driver bw_structure bw_waveguide bw_radiation bw_io bw_math)
-bw_module(solve      DEPS bw_driver bw_cavity bw_radiation bw_structure bw_waveguide bw_mic bw_synth bw_io)
+bw_module(solve      DEPS bw_driver bw_cavity bw_panel bw_radiation bw_structure bw_waveguide bw_mic bw_synth bw_io)
 
 add_library(boxwright_core INTERFACE)
 target_link_libraries(boxwright_core INTERFACE bw_solve bw_fit)
