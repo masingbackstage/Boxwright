@@ -25,7 +25,8 @@ using Catch::Matchers::WithinRel;
 
 namespace {
 
-// The duct radius R only sets κ_m = α_m / R, i.e. the range of x = κ a the modes reach; 0.12 m is the nominal 12-inch duct.
+// The duct radius R only sets κ_m = α_m / R, i.e. the range of x = κ a the modes reach. 0.12 m is a test value, not the
+// default: the default cutout radius is 0.141 m (cabinet_config.hpp). The closed forms hold for any R.
 constexpr double kDuctRadius = 0.12;  // m
 // The default capsule radius (MODEL §10), a 9 mm diaphragm.
 constexpr double kCapsule = 0.009;    // m
