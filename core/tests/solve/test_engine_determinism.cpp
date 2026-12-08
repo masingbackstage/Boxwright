@@ -70,6 +70,45 @@ TEST_CASE("engine: warm caches give the bit-identical IR of a cold engine", "[en
         (void)e.generate(target, longer);
         CHECK(sameIr(e.generate(target, spec), ref));
     }
+    SECTION("after a different temperature (M_md and every layer change)") {
+        // With breakup on, the shell FE derives the voice-coil mass from M_md, which depends on the air density
+        // (driver::deriveTS), so the structural layer must follow the temperature.
+        CabinetConfig fe = target;
+        fe.model.enableBreakup = true;
+        IrEngine coldFe;
+        const IrResult refFe = coldFe.generate(fe, spec);
+        IrEngine e;
+        CabinetConfig other = fe;
+        other.environment.temperatureC = 35.0;
+        (void)e.generate(other, spec);
+        CHECK(sameIr(e.generate(fe, spec), refFe));
+    }
+    SECTION("after a different width (L2 changed, L0-L1 warm)") {
+        IrEngine e;
+        CabinetConfig other = target;
+        other.cabinet.width += 0.05;
+        (void)e.generate(other, spec);
+        CHECK(sameIr(e.generate(target, spec), ref));
+    }
+    SECTION("interior mic: after a different width (interior anchors reused, the rest of L3 re-made)") {
+        CabinetConfig in = target;
+        in.mic.reference = MicReference::DustCap;
+        in.mic.distance = 0.005;  // inside the front waveguide (MODEL §4.2 item 3)
+        IrEngine coldIn;
+        const IrResult refIn = coldIn.generate(in, spec);
+        IrEngine e;
+        CabinetConfig other = in;
+        other.cabinet.width += 0.05;
+        (void)e.generate(other, spec);
+        CHECK(sameIr(e.generate(in, spec), refIn));
+    }
+    SECTION("after a different baffle thickness (L1 changed)") {
+        IrEngine e;
+        CabinetConfig other = target;
+        other.cabinet.baffleThickness = 0.012;
+        (void)e.generate(other, spec);
+        CHECK(sameIr(e.generate(target, spec), ref));
+    }
     SECTION("after a different amp (only L4 changed)") {
         IrEngine e;
         CabinetConfig other = target;

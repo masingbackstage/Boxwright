@@ -139,18 +139,19 @@ int main(int argc, char** argv) {
         } else if (*bench) {
             const auto base = loadWithOverrides(bc);
             const bw::RenderSpec spec{bc.rate, bc.length};
-            // Each scenario perturbs a field read by exactly one cache layer (MODEL §12.1), alternating
-            // between two values so every run is a real regeneration of that layer and the ones below it.
+            // Each scenario perturbs a field read by exactly one cache layer (MODEL §12.1), with a new value on
+            // every run, so every run is a real regeneration of that layer and the ones below it (some layers keep
+            // several entries, e.g. the interior-mic anchors, so revisiting a value would be a cache hit).
             struct Scenario {
                 const char* name;
                 std::function<void(bw::CabinetConfig&, int)> edit;
             };
             const std::vector<Scenario> scen = {
-                {"L4 amp R_s", [](bw::CabinetConfig& c, int i) { c.amp.outputResistance = (i % 2) ? 0.5 : 0.1; }},
-                {"L3 mic distance", [](bw::CabinetConfig& c, int i) { c.mic.distance = (i % 2) ? 0.03 : 0.02; }},
-                {"L2 cabinet width", [](bw::CabinetConfig& c, int i) { c.cabinet.width += (i % 2) ? 0.01 : 0.0; }},
-                {"L1 cutout radius", [](bw::CabinetConfig& c, int i) { c.mounting.cutoutRadius += (i % 2) ? 0.002 : 0.0; }},
-                {"L0 cone thickness", [](bw::CabinetConfig& c, int i) { c.speaker.cone.thickness *= (i % 2) ? 1.05 : 1.0; }},
+                {"L4 amp R_s", [](bw::CabinetConfig& c, int i) { c.amp.outputResistance = 0.1 + 0.01 * i; }},
+                {"L3 mic distance", [](bw::CabinetConfig& c, int i) { c.mic.distance = 0.02 + 0.0005 * i; }},
+                {"L2 cabinet width", [](bw::CabinetConfig& c, int i) { c.cabinet.width += 0.001 * i; }},
+                {"L1 cutout radius", [](bw::CabinetConfig& c, int i) { c.mounting.cutoutRadius += 0.0005 * i; }},
+                {"L0 cone thickness", [](bw::CabinetConfig& c, int i) { c.speaker.cone.thickness *= 1.0 + 0.01 * i; }},
             };
             bw::IrEngine eng;
             (void)eng.generate(base, spec);  // warm caches

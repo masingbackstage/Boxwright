@@ -46,8 +46,9 @@ uint64_t fnv1a(const std::string& s, uint64_t h = 1469598103934665603ULL) {
 
 uint64_t hashJson(const nlohmann::json& j, uint64_t seed = 1469598103934665603ULL) { return fnv1a(j.dump(), seed); }
 
-uint64_t hashDoubles(std::initializer_list<double> v, uint64_t h) {
-    for (double d : v) {
+uint64_t hashDoubles(const double* v, std::size_t n, uint64_t h) {
+    for (std::size_t i = 0; i < n; ++i) {
+        const double d = v[i];
         unsigned char b[sizeof(double)];
         std::memcpy(b, &d, sizeof(double));
         for (unsigned char ch : b) {
@@ -57,6 +58,8 @@ uint64_t hashDoubles(std::initializer_list<double> v, uint64_t h) {
     }
     return h;
 }
+uint64_t hashDoubles(std::initializer_list<double> v, uint64_t h) { return hashDoubles(v.begin(), v.size(), h); }
+uint64_t hashDoubles(const std::vector<double>& v, uint64_t h) { return hashDoubles(v.data(), v.size(), h); }
 
 synth::NormMode toNorm(Normalization n) {
     switch (n) {
@@ -259,7 +262,12 @@ struct IrEngine::Impl {
         std::vector<std::string> warnings;  // re-emitted on every hit, once per generate
     };
     GridCache<Radiation> rad;  // L3 × grid
-    GridCache<waveguide::FrontPath::InteriorAnchors> interior;  // L3, slot = driver index (grid-independent)
+    // L3 interior anchor solves (grid-independent), keyed by exactly their inputs: the front path (L1 key and the
+    // driver's mounting) and the capsule points in that driver's local frame. A cabinet edit that moves the driver and
+    // the mic together (width, layout spacing) therefore hits. Bounded: entries are pure functions of their keys, so
+    // which ones were evicted never changes an output (MODEL §11.5).
+    std::map<uint64_t, std::shared_ptr<waveguide::FrontPath::InteriorAnchors>> interior;
+    static constexpr std::size_t kInteriorEntries = 8;
     std::vector<cplx> lastH, lastZin;
     int lastNfft = 0;
 };
@@ -326,12 +334,16 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
     const uint64_t hMic = hashJson(jall["mic"]);
 
     // ---------------- L0: structural modes ----------------
+    // Keyed by exactly what computeModes reads (MODEL §12.1): the speaker, the rate (f_max), rigid-only, and M_md,
+    // which depends on the air through the free-air load (driver::deriveTS), so a temperature change re-solves.
+    const bool rigidOnly = !cfg.model.enableBreakup || sp.breakupModel == BreakupModelKind::RigidOnly;
+    const uint64_t l0Key = hashDoubles({fs, rigidOnly ? 1.0 : 0.0, ts.Mmd}, hSpeaker);
     {
-        const uint64_t key = hashDoubles({fs}, hSpeaker ^ (hModel * 31));
+        const uint64_t key = l0Key;
         if (!impl_->modes.value || impl_->modes.key != key) {
             structure::StructureOptions so;
             so.fMax = std::min(fs / 2.0, 24000.0);
-            so.rigidOnly = !cfg.model.enableBreakup || sp.breakupModel == BreakupModelKind::RigidOnly;
+            so.rigidOnly = rigidOnly;
             impl_->modes.value = std::make_shared<structure::StructuralModes>(structure::computeModes(sp, ts.Mmd, so));
             impl_->modes.key = key;
         }
@@ -383,7 +395,13 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
         const std::size_t K = grid.numBins();
 
         // ---------------- L1: front paths ----------------
-        const uint64_t l1Base = hashDoubles({fs}, hMount ^ (hSpeaker * 3) ^ (hEnv * 5) ^ (hModel * 11) ^ (hCab * 23));
+        // Keyed by exactly what the front paths read (MODEL §12.1): the structural modes (L0), the mounting section,
+        // the air, the baffle thickness, each driver's effective mounting and the waveguide discretisation. Not the
+        // whole cabinet: a width, depth or lining change must not re-solve the waveguide and the modal reduction.
+        std::vector<double> l1Fields{fs, cfg.cabinet.baffleThickness, static_cast<double>(cfg.model.waveguideSections),
+                                     static_cast<double>(cfg.model.waveguideMaxModes), static_cast<double>(Nd)};
+        for (int i = 0; i < Nd; ++i) l1Fields.push_back(effectiveMounting(cfg, i) == Mounting::RearLoaded ? 1.0 : 0.0);
+        const uint64_t l1Base = hashDoubles(l1Fields, l0Key ^ (hMount * 3) ^ (hEnv * 5) ^ (hSpeaker * 7));
         {
             // Anchors are absolute in frequency (MODEL §4.2), so one solve serves every grid of the aliasing loop and
             // every IR length; only the cheap re-interpolation (bindGrid) follows the grid.
@@ -467,11 +485,22 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                         }
                         // The anchor solves do not depend on the grid (MODEL §4.2): once per mic position, then bound
                         // to each grid of the aliasing loop.
-                        auto ia = impl_->interior.find(radBase, i);
+                        std::vector<double> ik{effectiveMounting(cfg, i) == Mounting::RearLoaded ? 1.0 : 0.0,
+                                               pose.axis.x, pose.axis.y, pose.axis.z, alpha};
+                        for (std::size_t q = 0; q < lp.size(); ++q) {
+                            ik.push_back(lp[q].x);
+                            ik.push_back(lp[q].y);
+                            ik.push_back(lp[q].z);
+                            ik.push_back(lw[q]);
+                        }
+                        const uint64_t intKey = hashDoubles(ik, l1Base);
+                        std::shared_ptr<waveguide::FrontPath::InteriorAnchors> ia;
+                        if (auto it = impl_->interior.find(intKey); it != impl_->interior.end()) ia = it->second;
                         if (!ia) {
                             ia = std::make_shared<waveguide::FrontPath::InteriorAnchors>(
                                 fronts[i]->interiorMicAnchors(lp, lw, pose.axis, alpha));
-                            impl_->interior.put(radBase, i, ia);
+                            if (impl_->interior.size() >= Impl::kInteriorEntries) impl_->interior.clear();
+                            impl_->interior[intKey] = ia;
                         }
                         fronts[i]->interiorMicOperator(*ia, dr.interiorOp);
                         const auto& outside = ia->outside;
