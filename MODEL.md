@@ -389,7 +389,7 @@ with the one-dimensional Gram matrices $M=\int XX$, $G=\int X'X'$, $\Xi=\int X''
 - Simply supported: $X_p=\sin(p\pi u/a)$. The basis diagonalises the problem exactly: $\omega_{pq}^2=\frac{\pi^4}{m_s}\big[D_x(p/a)^4+2H(p/a)^2(q/b)^2+D_y(q/b)^4\big]$.
 - Clamped: $X(u)=\cosh\beta u-\cos\beta u-\sigma(\sinh\beta u-\sin\beta u)$, $\sigma=\frac{\cosh\beta a-\cos\beta a}{\sinh\beta a-\sin\beta a}$, with $\cos\beta a\cosh\beta a=1$. The first six roots are $\beta_pa=4.730041,\ 7.853205,\ 10.995608,\ 14.137168,\ 17.278760,\ 20.420352$ (Blevins 1979, clamped–clamped beam; Leissa 1969, NASA SP-160).
 
-Cutouts. The Ritz integrals run over the wall minus its cutouts with the same basis: the rectangle integrals minus the cutout integrals, evaluated on the Gauss grid with a cutout mask. On a hole the identity does not hold, so the cutout integrals use the full energy density (both second-derivative products and the twisting term). Hole edges are free (natural conditions), and the basis satisfies the outer conditions. The computed frequencies are therefore Rayleigh–Ritz upper bounds for the perforated plate. The basis does not resolve the stress field around a large hole, so the bound need not be tight for the lowest modes (§15). Driver frames and their stiffness are not modelled.
+Cutouts. The Ritz integrals run over the wall minus its cutouts with the same basis: the exact rectangle integrals minus the cutout integrals. Each cutout is subtracted with its own quadrature, not with a mask on the plate grid: a circular cutout by Gauss–Legendre in the radius (24 nodes) and uniform in the angle (96 nodes, periodic), a rectangular opening by tensor Gauss–Legendre (32 nodes per direction). The hole edge is therefore resolved to the quadrature accuracy for any radius. The same nodes with negative weights form the signed quadrature of §9.2. On a hole the identity does not hold, so the cutout integrals use the full energy density (both second-derivative products and the twisting term). Hole edges are free (natural conditions), and the basis satisfies the outer conditions. The computed frequencies are therefore Rayleigh–Ritz upper bounds for the perforated plate. The basis does not resolve the stress field around a large hole, so the bound need not be tight for the lowest modes (§15). Driver frames and their stiffness are not modelled. A cutout that is not inside its wall is an error and is not clipped.
 
 Mass normalisation: $\int_{wall\setminus cut} m_s w_k^2\,dA=1$. Only plate modes with $f_k\le f_c$ enter the coupling (§9.2).
 
@@ -407,7 +407,7 @@ The $\mathbf n=0$ term is the net-volume compliance $G_0=\rho_0c^2/\big(V_{eff}(
 
 $$S_{\mathbf nk}=\int_{wall\setminus cut} w_k\,\Psi_{\mathbf n}\,dA,\qquad I_k=S_{0k},$$
 
-and the disk averages $\bar\Psi_{\mathbf n j}$ over the rear face of driver $j$ (§5.2). All of these are independent of $\omega$ and are computed once per geometry on the wall grid with the cutout mask.
+and the disk averages $\bar\Psi_{\mathbf n j}$ over the rear face of driver $j$ (§5.2). All of these are independent of $\omega$ and are computed once per geometry with the signed quadrature of §9.1, which excludes the cutouts.
 
 **Equations** ($e^{+j\omega t}$). $U_j$ is the volume velocity entering the cavity at driver $j$'s rear face (drive below). The cavity amplitudes and the plate equations are
 
