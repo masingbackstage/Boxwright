@@ -1,7 +1,8 @@
 #pragma once
 // Enclosure interior (MODEL.md §5): rectangular modal Green's function with mutual coupling,
 // lining/fill losses, truncation residual, diffuse-field rear load above f_switch, open/half-open
-// back as radiating opening patches (multiport).
+// back as radiating opening patches (multiport). The slanted box (MODEL §5.6, closed back) is a prism over
+// the cross-section Ω with its own modes; it shares every other part of this model.
 #include <string>
 #include <vector>
 #include "boxwright/config/cabinet_config.hpp"
@@ -11,19 +12,21 @@
 namespace bw::cavity {
 
 struct InternalGeometry {
-    double Lx = 0, Ly = 0, Lz = 0;   // internal dimensions, m (MODEL §5.1)
-    double Vbox = 0;                 // Lx·Ly·Lz, m³
+    double Lx = 0, Ly = 0, Lz = 0;   // internal dimensions, m (MODEL §5.1): bounding box of the cross-section
+    double Vbox = 0;                 // Lx·Ly·Lz (rectangle) or Lx·A_Ω (slanted box, §5.6.1), m³
     double Vnet = 0;                 // minus drivers' displacement and bracing, m³
-    double surfaceArea = 0;          // internal surface, m²
+    double surfaceArea = 0;          // internal surface, m² (§5.1; 2A_Ω + Lx·P_Ω for the slanted box, §5.6.1)
+    double crossSectionArea = 0;     // A_Ω, m² (§5.6.1); Ly·Lz for the rectangle
     // Internal frame: x' = x - t_w, y' = y - t_w, z' measured from the INNER face of the baffle going
     // into the box (z' = 0 at baffle inner face, z' = Lz at back panel inner face).
 };
 InternalGeometry internalGeometry(const CabinetConfig& c);
 
 struct ModeInfo {
-    int nx = 0, ny = 0, nz = 0;
+    int nx = 0, ny = 0, nz = 0;      // rectangle indices; for the slanted box only nx is used (ny = nz = 0)
     double frequency = 0;            // Hz (rigid-wall)
-    double decay = 0;                // δ_n, 1/s (MODEL §5.3)
+    double decay = 0;                // δ_n, 1/s (MODEL §5.3, §5.6.4)
+    int crossMode = -1;              // slanted box: index m of the cross-section mode Φ_m (MODEL §5.6.2); −1 otherwise
 };
 
 struct OpeningPatch {

@@ -56,6 +56,8 @@ void addMouthCorrection(std::vector<cplx>& Z, const std::vector<cplx>& dZ) {
 
 CouplingData CavityModel::couplingData(double fMaxHz) const {
     const Impl& s = *impl_;
+    // Panels are not built on the slanted box (MODEL §5.6.7(ii)): its modes are not the rectangle's.
+    if (s.slanted) throw std::invalid_argument("cavity: panel coupling is not available for the slanted box (MODEL §5.6.7(ii))");
     CouplingData out;
     out.geometry = s.geo;
     out.numDrivers = s.nDrv;
@@ -82,6 +84,7 @@ CouplingData CavityModel::couplingData(double fMaxHz) const {
 
 void CavityModel::modalGreen(double omega, double fMaxHz, std::vector<cplx>& G) const {
     const Impl& s = *impl_;
+    if (s.slanted) throw std::invalid_argument("cavity: panel coupling is not available for the slanted box (MODEL §5.6.7(ii))");
     const double w = std::max(omega, tuning::kMinOmega);
     const std::size_t M = s.modeInfo.size();
     std::size_t count = 1;  // n = 0 always

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 
+#include "boxwright/cavity/crosssection.hpp"
 #include "boxwright/physics/constants.hpp"
 #include "impl.hpp"
 
@@ -15,11 +16,21 @@ InternalGeometry internalGeometry(const CabinetConfig& c) {
     g.Lx = cab.width - 2.0 * cab.wallThickness;
     g.Ly = cab.height - 2.0 * cab.wallThickness;
     g.Lz = cab.depth - cab.baffleThickness - (open ? 0.0 : cab.backThickness);
-    g.Vbox = g.Lx * g.Ly * g.Lz;
+    g.crossSectionArea = g.Ly * g.Lz;
+    if (cab.layout == Layout::L4x12Slant) {
+        // Slanted box (MODEL §5.6.1): a prism over Ω with V_box = L_x·A_Ω and S_int = 2A_Ω + L_x·P_Ω. slantSection
+        // throws for an inadmissible slant (§5.6.7(iv)).
+        const SlantSection s = slantSection(c);
+        g.crossSectionArea = s.area;
+        g.Vbox = g.Lx * s.area;
+        g.surfaceArea = 2.0 * s.area + g.Lx * s.perimeter;
+    } else {
+        g.Vbox = g.Lx * g.Ly * g.Lz;
+        g.surfaceArea = 2.0 * (g.Lx * g.Ly + g.Ly * g.Lz + g.Lx * g.Lz);
+    }
     // Drivers' magnet/basket and bracing are removed from the compliance only (MODEL §5.1).
     const double nDrv = static_cast<double>(cab.drivers.size());
     g.Vnet = g.Vbox - nDrv * c.speaker.geometry.displacementVolume - cab.bracingVolume;
-    g.surfaceArea = 2.0 * (g.Lx * g.Ly + g.Ly * g.Lz + g.Lx * g.Lz);
     return g;
 }
 
@@ -82,6 +93,15 @@ double CavityModel::Impl::decay(int nx, int ny, int nz, double frequency) const 
     // δ_n = c/(2Λ_n V) · Σ_w Re β_w ∫_w Ψ² dS. Lining is uniform over the walls, so β is common.
     // The modal volume is the full box (V_net is used only for the n = 0 compliance; MODEL §5.1, §5.3).
     return air.c / (2.0 * lambda * geo.Vbox) * beta * (areaX + areaY + areaZ);
+}
+
+double CavityModel::Impl::decayPrism(int nx, double boundary, bool zero, double frequency) const {
+    if (!opt.enableLosses) return 0.0;
+    const double beta = reBeta(zero ? tuning::kNominalLiningHz : frequency);
+    // MODEL §5.6.4. The end walls x' = 0 and x' = L_x (cos² = 1) give 2A_Ω; the lateral walls give (L_x/ε_nx)∮Φ_m² ds.
+    // Multiplying the wall integral by 1/Λ_n = ε_nx gives the bracket below; the modal volume is V_box = L_x·A_Ω.
+    const double eps = nx == 0 ? 1.0 : 2.0;  // ε_nx (MODEL §5.2)
+    return air.c * beta / (2.0 * geo.Vbox) * (2.0 * eps * geo.crossSectionArea + geo.Lx * boundary);
 }
 
 } // namespace bw::cavity

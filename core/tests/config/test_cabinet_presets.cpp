@@ -122,7 +122,7 @@ TEST_CASE("the seven cabinet presets have unique ids and generic names and prove
 
 TEST_CASE("the cabinet presets cover the layouts and back types", "[config][presets][cabinet]") {
     std::size_t open = 0, closed = 0, halfOpen = 0;
-    std::size_t oneByTwelve = 0, twoByTwelve = 0, fourByTwelve = 0, oversized = 0;
+    std::size_t oneByTwelve = 0, twoByTwelve = 0, fourByTwelve = 0, oversized = 0, slanted = 0;
     for (const presets::CabinetPreset& p : presets::builtinCabinets()) {
         switch (p.config.cabinet.backType) {
         case BackType::Open: ++open; break;
@@ -134,6 +134,7 @@ TEST_CASE("the cabinet presets cover the layouts and back types", "[config][pres
         case Layout::L2x12: ++twoByTwelve; break;
         case Layout::L4x12: ++fourByTwelve; break;
         case Layout::L4x12Oversized: ++oversized; break;
+        case Layout::L4x12Slant: ++slanted; break;
         case Layout::Custom: break;
         }
     }

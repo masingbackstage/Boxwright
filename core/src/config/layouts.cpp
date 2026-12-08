@@ -46,6 +46,9 @@ ExternalSize defaultCabinetSize(Layout layout) {
             return {0.76, 0.50, 0.27};
         case Layout::L4x12:
             return {0.76, 0.76, 0.36};
+        case Layout::L4x12Slant:
+            // The slanted box starts from the straight 4×12 box; the angle is set separately (MODEL §5.6.7(iv)).
+            return {0.76, 0.76, 0.36};
         case Layout::L4x12Oversized:
             return {0.80, 0.82, 0.38};
         case Layout::L1x12:
@@ -66,7 +69,9 @@ std::vector<DriverPlacement> defaultDriverPlacements(Layout layout, double width
             return {driverAt(cx - h, cy), driverAt(cx + h, cy)};
         case Layout::L4x12:
         case Layout::L4x12Oversized:
-            // Order: top row (left, right), then bottom row (left, right); "top" means the larger y.
+        case Layout::L4x12Slant:
+            // Order: top row (left, right), then bottom row (left, right); "top" means the larger y. For the slanted box
+            // the top row lies on the tilted plane (MODEL §5.6.3).
             return {driverAt(cx - h, cy + h), driverAt(cx + h, cy + h), driverAt(cx - h, cy - h),
                     driverAt(cx + h, cy - h)};
         case Layout::L1x12:

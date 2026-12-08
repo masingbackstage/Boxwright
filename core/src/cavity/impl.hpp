@@ -30,6 +30,7 @@ inline constexpr double kMinOmega = kTwoPi * 0.01;
 struct ModeIndex {
     int nx = 0, ny = 0, nz = 0;
     double frequency = 0.0;  // Hz
+    int crossMode = -1;      // slanted box: cross-section mode index m (MODEL §5.6.2); −1 for a rectangular mode
 };
 
 // All modes with frequency < fMax, sorted by (frequency, nx, ny, nz); (0,0,0) first. Deterministic.
@@ -39,6 +40,9 @@ struct CavityModel::Impl {
     Air air;
     CavityOptions opt;
     InternalGeometry geo;
+    // Slanted box (MODEL §5.6): the modes are cos(n_x π x'/L_x)·Φ_m over the cross-section Ω, and the decay uses the
+    // prism damping of §5.6.4. Named `slanted`, not `prism`, so that `prism::` names the helpers of prism.hpp.
+    bool slanted = false;
 
     int nDrv = 0;        // driver rear faces
     int nPatch = 0;      // opening patches (0 for a closed box)
@@ -114,6 +118,10 @@ struct CavityModel::Impl {
     // Modal damping δ_n of one mode at its rigid-wall frequency (MODEL §5.3); (0,0,0) evaluates the
     // lining at the nominal frequency instead.
     double decay(int nx, int ny, int nz, double frequency) const;
+
+    // Modal damping of a slanted-box mode (MODEL §5.6.4): δ_n = c·Reβ/(2V_box)·[2ε_nx A_Ω + L_x·∮Φ_m² ds], plus the lining
+    // at the nominal frequency for the zero mode, as in decay(). `boundary` is ∮Φ_m² ds of the cross-section mode.
+    double decayPrism(int nx, double boundary, bool zero, double frequency) const;
 
     // Port-indexed admittance-free matrix G (NP×NP, row-major): modal Green's function with the n = 0 term
     // on the net volume and the truncation residual (MODEL §5.2, §5.5). Symmetric by construction.

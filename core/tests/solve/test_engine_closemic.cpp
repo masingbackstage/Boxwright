@@ -50,6 +50,7 @@ const char* layoutName(Layout l) {
         case Layout::L4x12: return "4x12";
         case Layout::L4x12Oversized: return "4x12 oversized";
         case Layout::Custom: return "custom";
+        case Layout::L4x12Slant: return "4x12 slant";
     }
     return "?";
 }

@@ -257,7 +257,7 @@ SlantSection slantSection(const CabinetConfig& cfg) {
     return s;
 }
 
-bool diskInsideSection(const SlantSection& s, double y, double z, double r) {
+bool insideSection(const SlantSection& s, double y, double z, double tol) {
     for (std::size_t i = 0; i < s.vertices.size(); ++i) {
         const Pt a = s.vertices[i];
         const Pt b = s.vertices[(i + 1) % s.vertices.size()];
@@ -265,9 +265,16 @@ bool diskInsideSection(const SlantSection& s, double y, double z, double r) {
         const double len = std::hypot(ex, ez);
         // Signed distance from the side's supporting line, positive on the interior side of a counter-clockwise polygon.
         const double d = (ex * (z - a[1]) - ez * (y - a[0])) / len;
-        if (d < r) return false;
+        if (d < -tol) return false;
     }
     return true;
+}
+
+bool rearDiskInsideSection(const SlantSection& s, double y, double z, double ty, double tz, double a) {
+    // Ω is convex, so the segment lies in Ω iff its two ends do (MODEL §5.6.3). The tolerance only absorbs round-off of
+    // the centre (a disk on the baffle lies on the boundary of Ω, which is closed).
+    constexpr double kTol = 1e-12;
+    return insideSection(s, y - a * ty, z - a * tz, kTol) && insideSection(s, y + a * ty, z + a * tz, kTol);
 }
 
 SectionMesh buildSectionMesh(const SlantSection& s, double hTarget) {

@@ -25,9 +25,13 @@ struct SlantSection {
 // angle is outside [0°, 90°) or Ω is not admissible (L_y2 > 0 and L_z > h_3, §5.6.1, §5.6.7(iv)).
 SlantSection slantSection(const CabinetConfig& c);
 
-// True if the closed disk of radius r about (y', z') lies in Ω (MODEL §5.6.3, §5.6.7(v)). Ω is convex, so the disk is inside
-// iff its centre is at least r from the supporting line of every side, on the interior side.
-bool diskInsideSection(const SlantSection& s, double y, double z, double r);
+// True if (y', z') lies in the closed Ω, to within tol (m): on the interior side of every side (MODEL §5.6.1).
+bool insideSection(const SlantSection& s, double y, double z, double tol);
+
+// The rear face of a driver (MODEL §5.6.3) is the disk of radius a in the plane through its centre (y', z') that is spanned by
+// x̂ and the unit tangent (ty, tz) of the baffle. Its footprint in the (y', z') plane is the segment (y', z') ± a(ty, tz), which
+// lies in Ω iff both ends do, since Ω is convex. The disk must lie in Ω (§5.6.7(v)): a cutout may sit on one face only.
+bool rearDiskInsideSection(const SlantSection& s, double y, double z, double ty, double tz, double a);
 
 // P2 triangulation of Ω (MODEL §5.6.2): the shear-mapped quadrilateral grid, each cell split into two triangles, with
 // six-node Lagrange elements (corners 0, 1, 2 then the midpoints of edges 01, 12, 20). The grid is refined until the longest

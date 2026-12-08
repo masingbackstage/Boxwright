@@ -147,12 +147,27 @@ TEST_CASE("slant section: P2 interpolation reproduces a quadratic exactly", "[sl
     REQUIRE(worst <= 1e-11);
 }
 
-TEST_CASE("slant section: disk containment", "[slant]") {
+TEST_CASE("slant section: point and rear-disk containment at theta = 0", "[slant]") {
+    // MODEL §5.6.3, §5.6.7(v): at θ = 0 Ω is the rectangle [0, L_y] × [0, L_z].
     const auto cfg = default4x12(0.0);
     const SlantSection s = bw::cavity::slantSection(cfg);
-    REQUIRE(bw::cavity::diskInsideSection(s, 0.3, 0.1, 0.05));
-    REQUIRE_FALSE(bw::cavity::diskInsideSection(s, 0.3, 0.1, 0.2));   // reaches z' < 0
-    REQUIRE_FALSE(bw::cavity::diskInsideSection(s, 0.7, 0.1, 0.05));  // reaches y' > L_y
+    REQUIRE(bw::cavity::insideSection(s, 0.3, 0.1, 0.0));
+    REQUIRE_FALSE(bw::cavity::insideSection(s, 0.3, -1e-3, 0.0));
+    REQUIRE_FALSE(bw::cavity::insideSection(s, 0.8, 0.1, 0.0));
+    REQUIRE(bw::cavity::rearDiskInsideSection(s, 0.3, 0.1, 0.0, 1.0, 0.05));
+    REQUIRE_FALSE(bw::cavity::rearDiskInsideSection(s, 0.3, 0.1, 0.0, 1.0, 0.2));   // reaches z' < 0
+    REQUIRE_FALSE(bw::cavity::rearDiskInsideSection(s, 0.7, 0.1, 1.0, 0.0, 0.05));  // reaches y' > L_y
+}
+
+TEST_CASE("slant section: rear disk on the tilted face, and across the hinge", "[slant]") {
+    // MODEL §5.6.3: a rear disk on the tilted inner face (direction (cosθ, sinθ) from the hinge) lies in Ω; one that is
+    // centred too close to the hinge reaches the lower face on the other side of the hinge and is outside Ω.
+    const double th = 30.0 * std::numbers::pi / 180.0;
+    const double ct = std::cos(th), st = std::sin(th);
+    const SlantSection s = bw::cavity::slantSection(default4x12(30.0));
+    const double a = 0.05;
+    REQUIRE(bw::cavity::rearDiskInsideSection(s, s.Ly2 + 0.2 * ct, 0.2 * st, ct, st, a));
+    REQUIRE_FALSE(bw::cavity::rearDiskInsideSection(s, s.Ly2 + 0.02 * ct, 0.02 * st, ct, st, a));
 }
 
 TEST_CASE("slant section: inadmissible slants are refused", "[slant]") {
