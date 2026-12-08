@@ -1,6 +1,9 @@
 // Causal continuum (MODEL §5.4) on closed boxes. Tagged [cavity]; the printed numbers are the measured values.
 //   causality   pre-onset energy of the driver velocity and of 1/(S^2 Z11 + 1), band-limited with a cosine taper from
-//               8 to 16 kHz and zero above 16 kHz; energy in n in [-b, -a) relative to the total (the spec's method).
+//               8 to 16 kHz and zero above 16 kHz; energy in n in [-b, -a) relative to the total. The taper is not the
+//               engine's band limit: MODEL §11.2 A(f) (synth::antiAliasResponse) passes content to about 21.6 kHz at 48 kHz,
+//               and under A(f) the velocity and inverse lines do not reach -80 dB. Threshold and windows are kept pending
+//               a decision on the metric.
 //               Asserted at nfft 65536. nfft 16384 is printed as well: its 0.34 s window does not contain the decayed
 //               response of a lightly damped box, so those values carry circular-wrap energy and are not asserted.
 //   passivity   Re Z_ii >= 0 and a positive semidefinite Hermitian part (smallest eigenvalue >= -1e-9 trace), 1 Hz-24 kHz.
