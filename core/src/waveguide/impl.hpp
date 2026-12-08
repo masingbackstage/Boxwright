@@ -23,6 +23,7 @@
 namespace bw::waveguide {
 
 using CMat = Eigen::Matrix<cplx, Eigen::Dynamic, Eigen::Dynamic>;
+using RMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>;  // real junction and source projections
 
 // One sample of the front radiating surface (cap, cone, surround) in the duct's local frame.
 struct RadiatorSample {
@@ -59,9 +60,9 @@ struct Wall {
 struct Junction {
     bool hasJunction = false;  // p in 1..S−1
     bool expanding = true;     // front section radius ≥ back section radius (the front section is the wide one)
-    CMat M;                    // see above
-    CMat Minv;                 // contracting junctions only
-    CMat Src;                  // N_p×M source projection Σ_i sign·Q_{i,j} ψ^wide_m(r_i) on the wide section p
+    RMat M;                    // see above (real: the Lommel-integral projections of real Bessel modes)
+    RMat Minv;                 // contracting junctions only
+    RMat Src;                  // N_p×M source projection Σ_i sign·Q_{i,j} ψ^wide_m(r_i) on the wide section p (real)
     bool hasSource = false;
 };
 
@@ -99,7 +100,7 @@ struct FrontPath::Impl {
 };
 
 // Full solution at one bin, exact (no decimation). `N` is the aperture count N_ap. `Pback`/`Ubk` hold the back-face
-// state of every section (N_s×M), used by interiorField.
+// state (N_s×M) of the sections selected at the solve, used by interiorField; the other entries stay empty.
 struct BinSolution {
     int N = 0;
     CMat Zf;  // M×M
@@ -130,11 +131,17 @@ inline int modeCount(int propagating, int extraEvanescent, int Nmax) {
     return std::min(Nmax, std::max(3, propagating + extraEvanescent));
 }
 
-// Exact solve at angular frequency ω with the per-section counts I.secN (solver.cpp). `wantState` also fills
-// Pback/Ubk. ω = 0 leaves `out` empty (the caller handles DC).
-void solveAtOmega(const FrontPath::Impl& I, double omega, BinSolution& out, bool wantState);
-// Exact solve at a grid bin (solver.cpp).
-void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, bool wantState);
+// Exact solve at angular frequency ω with the per-section counts I.secN (solver.cpp). `keep` (nullable) selects the
+// sections whose back-face state is stored in Pback/Ubk; nullptr stores none. `wantFront` also forms the front load Zf
+// (the force sum over the radiator planes); the interior operator does not need it. ω = 0 leaves `out` empty (DC is the
+// caller's).
+void solveAtOmega(const FrontPath::Impl& I, double omega, BinSolution& out, const std::vector<unsigned char>* keep,
+                  bool wantFront);
+// Exact solve at a grid bin (solver.cpp); `keep` as for solveAtOmega.
+void solveBin(const FrontPath::Impl& I, std::size_t bin, BinSolution& out, const std::vector<unsigned char>* keep,
+              bool wantFront);
+// Index of the stair-case section containing a point (−1 if outside), as the solver finds it (solver.cpp).
+int sectionIndexOf(const FrontPath::Impl& I, const Vec3& pLocal);
 
 // Interior field at a point from an already solved state (solver.cpp). Returns false outside the stair-case.
 // Outputs per structural mode: pressure and g = (1/jk) m̂·∇p per unit modal velocity. `st` must hold Pback/Ubk.

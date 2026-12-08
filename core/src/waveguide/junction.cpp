@@ -67,8 +67,8 @@ void buildPlanes(FrontPath::Impl& I, const std::vector<RadiatorSample>& samples)
     auto R = [&](int p) { return I.wall.sections[static_cast<std::size_t>(p)].R; };
     auto N = [&](int p) { return I.secN[static_cast<std::size_t>(p)]; };
 
-    for (int p = 0; p < S; ++p) I.planes[static_cast<std::size_t>(p)].Src = CMat::Zero(N(p), M);
-    I.planes[static_cast<std::size_t>(S)].Src = CMat::Zero(0, M);
+    for (int p = 0; p < S; ++p) I.planes[static_cast<std::size_t>(p)].Src = RMat::Zero(N(p), M);
+    I.planes[static_cast<std::size_t>(S)].Src = RMat::Zero(0, M);
 
     for (int p = 1; p < S; ++p) {
         Junction& J = I.planes[static_cast<std::size_t>(p)];
@@ -79,22 +79,22 @@ void buildPlanes(FrontPath::Impl& I, const std::vector<RadiatorSample>& samples)
         if (std::abs(rf - rb) <= 1e-12 * rf) {
             // Equal radii: identity projection (orthonormal modes). The counts are equal by construction.
             if (nb != nf) throw std::logic_error("buildPlanes: equal radii with unequal duct-mode counts");
-            J.M = CMat::Identity(nf, nf);
+            J.M = RMat::Identity(nf, nf);
             continue;
         }
         if (J.expanding) {
             // Narrow back section p−1 (rows, nb modes), wide front section p (columns, nf modes). Rectangular: the
             // count sweep (frontpath.cpp) keeps nb ≤ nf.
-            J.M = CMat::Zero(nb, nf);
+            J.M = RMat::Zero(nb, nf);
             for (int n = 0; n < nb; ++n) {
-                for (int m = 0; m < nf; ++m) J.M(n, m) = cplx{junctionProjection(rb, rf, n, m), 0.0};
+                for (int m = 0; m < nf; ++m) J.M(n, m) = junctionProjection(rb, rf, n, m);
             }
         } else {
             // Narrow front section p (rows), wide back section p−1 (columns). The count sweep gives equal counts.
             if (nb != nf) throw std::logic_error("buildPlanes: contracting junction with unequal duct-mode counts");
-            J.M = CMat::Zero(nf, nf);
+            J.M = RMat::Zero(nf, nf);
             for (int n = 0; n < nf; ++n) {
-                for (int m = 0; m < nf; ++m) J.M(n, m) = cplx{junctionProjection(rf, rb, n, m), 0.0};
+                for (int m = 0; m < nf; ++m) J.M(n, m) = junctionProjection(rf, rb, n, m);
             }
             J.Minv = J.M.inverse();
         }
@@ -115,7 +115,7 @@ void buildPlanes(FrontPath::Impl& I, const std::vector<RadiatorSample>& samples)
         for (int m = 0; m < N(p); ++m) {
             const double psi = modeValue(I, m, R(p), s.r);
             for (int j = 0; j < M; ++j) {
-                J.Src(m, j) += cplx{s.Q[static_cast<std::size_t>(j)] * psi, 0.0};
+                J.Src(m, j) += s.Q[static_cast<std::size_t>(j)] * psi;
             }
         }
     }

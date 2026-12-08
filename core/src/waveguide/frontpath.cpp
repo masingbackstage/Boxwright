@@ -128,13 +128,13 @@ void computeAnchors(FrontPath::Impl& I) {
         const std::size_t ji = static_cast<std::size_t>(j);
         if (j == 0) {
             BinSolution lo;
-            solveAtOmega(I, kTwoPi * kLowFrequencyHz, lo, false);
+            solveAtOmega(I, kTwoPi * kLowFrequencyHz, lo, nullptr, true);
             I.t[ji] = lo.T.real().cast<cplx>();
             return;
         }
         const double omega = kTwoPi * I.anchorHz * static_cast<double>(j);
         BinSolution st;
-        solveAtOmega(I, omega, st, false);
+        solveAtOmega(I, omega, st, nullptr, true);
         const cplx rot = std::exp(kJ * (omega * I.tauS));
         I.zf[ji] = st.Zf * rot;
         I.t[ji] = st.T * rot;
@@ -323,12 +323,18 @@ FrontPath::InteriorAnchors FrontPath::interiorMicAnchors(const std::vector<Vec3>
     // independent and each writes only its own slots, so any executor gives the same values.
     A.c.assign(NA * M, cplx{});
     std::vector<unsigned char> inside(NA * Q, 0);
+    // Only the sections that contain a point need their back-face state (evaluateInterior reads no other section).
+    std::vector<unsigned char> keep(I.wall.sections.size(), 0);
+    for (std::size_t q = 0; q < Q; ++q) {
+        const int s = sectionIndexOf(I, pts[q]);
+        if (s >= 0) keep[static_cast<std::size_t>(s)] = 1;
+    }
     auto solveAnchor = [&](int ji) {
         const std::size_t j = static_cast<std::size_t>(ji);
         const double omega = j == 0 ? kTwoPi * kLowFrequencyHz : kTwoPi * I.anchorHz * static_cast<double>(j);
         BinSolution st;
         std::vector<cplx> pr, gr;
-        solveAtOmega(I, omega, st, true);
+        solveAtOmega(I, omega, st, &keep, false);
         for (std::size_t q = 0; q < Q; ++q) {
             if (!evaluateInterior(I, omega, st, pts[q], axisLocal, pr, gr)) continue;
             inside[j * Q + q] = 1;
