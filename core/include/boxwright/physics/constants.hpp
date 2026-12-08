@@ -17,8 +17,11 @@ inline constexpr double kUnflangedEndCorrection = 0.6133;
 inline constexpr double kFreeAirLoadEndCorrection = 0.6133;
 
 // --- Enclosure surfaces --------------------------------------------------------------------
-// Random-incidence absorption of bare varnished/painted plywood, mid frequencies: α ≈ 0.02–0.05
-// (e.g. Cox & D'Antonio, Acoustic Absorbers and Diffusers, 3rd ed., App. A, "wood panel"). Default 0.03.
+// Random-incidence absorption of bare plywood or particleboard walls (MODEL §5.3). Default 0.03 is an engineering
+// estimate inside the 0.02–0.05 range of MODEL §5.3, NOT a verified value. The citation once given here (Cox &
+// D'Antonio, Acoustic Absorbers and Diffusers, 3rd ed., App. A, "wood panel") could not be checked, and the only
+// open-source figure found is 0.01–0.02 for 3 mm plywood at an unstated frequency (Engineering ToolBox). No 125 Hz–4 kHz
+// octave-band random-incidence data for bare wood were found, so the frequency dependence is unknown.
 inline constexpr double kBareWoodAbsorption = 0.03;
 
 // --- Cavity (MODEL §5) -----------------------------------------------------------------------
@@ -31,7 +34,8 @@ inline constexpr double kNominalLiningHz = 100.0;
 inline constexpr double kCavitySwitchMinHz = 800.0;
 inline constexpr double kCavitySwitchMaxHz = 5000.0;
 inline constexpr double kCavitySwitchModeCount = 150.0;
-// Modal truncation frequency as a multiple of f_switch; the residual (§5.2) covers modes above it.
+// Modal truncation frequency as a multiple of f_switch. NOT USED: the truncation is √2·f_switch (MODEL §5.2,
+// cavity/model.cpp), so this value 2.0 is stale. Kept unchanged here (comment-only edit); delete it in a follow-up.
 inline constexpr double kCavityTruncationFactor = 2.0;
 // Default impulse-response sample rate, Hz. The causal continuum integrates to Ω_max = 2π·f_sample, "twice
 // Nyquist" (MODEL §5.4); matches the IR grid default (math/grid.hpp).
@@ -110,5 +114,11 @@ inline constexpr int kPanelBasisCount = 6;                // –
 inline constexpr int kPanelGaussPoints = 32;              // –
 // Clamped–clamped beam eigenvalues β_p·a, p = 1..6, for X(u) of MODEL §9.1 (Blevins 1979; Leissa 1969, NASA SP-160).
 inline constexpr double kClampedBeamRoots[6] = {4.730041, 7.853205, 10.995608, 14.137168, 17.278760, 20.420352};  // –
+
+// Diaphragm averaging (MODEL §10): a product rule, Gauss–Legendre in ρ/a times uniform azimuths over the capsule's disk.
+// These are the default orders of the configuration (model.capsuleRadialNodes, model.capsuleAzimuthNodes); the values
+// are the ones that meet the doubling criterion of MODEL §10 on the reference cases (see the convergence test).
+inline constexpr int kCapsuleRadialNodes = 12;            // –
+inline constexpr int kCapsuleAzimuthNodes = 16;           // –
 
 } // namespace bw::constants

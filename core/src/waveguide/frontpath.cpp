@@ -346,11 +346,20 @@ FrontPath::InteriorAnchors FrontPath::interiorMicAnchors(const std::vector<Vec3>
     } else {
         for (std::size_t j = 0; j < NA; ++j) solveAnchor(static_cast<int>(j));
     }
+    bool contributes = false;  // some point is inside the stair-case with a nonzero weight
     for (std::size_t q = 0; q < Q; ++q) {
         bool in = false;
         for (std::size_t j = 0; j < NA && !in; ++j) in = inside[j * Q + q] != 0;
-        if (!in) A.outside.push_back(q);
+        if (!in)
+            A.outside.push_back(q);
+        else if (w[q] != 0.0)
+            contributes = true;
     }
+    // No point contributes (all outside the stair-case, or all with zero weight): the operator built from the capsule is
+    // all zero, which prints silence. Refuse it (MODEL §8.1) instead of returning a silent IR.
+    if (Q > 0 && !contributes)
+        throw std::invalid_argument(
+            "interiorMicAnchors: no capsule point with nonzero weight lies inside the waveguide (MODEL 8.1)");
     return A;
 }
 

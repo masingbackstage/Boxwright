@@ -35,7 +35,7 @@ struct OpeningPatch {
 };
 
 struct CavityOptions {
-    double switchHz = 0.0;           // 0 = auto: max(3c/min(L), 800 Hz)
+    double switchHz = 0.0;           // 0 = auto: the 150-mode rule of MODEL §5.4 clamped to 0.8–5 kHz
     int maxModes = 600;
     int patchesX = 4, patchesY = 4;  // opening discretization (MODEL §5.5 default)
     bool enableModes = true;         // false → n = 0 (lumped compliance) only, used by test 1a

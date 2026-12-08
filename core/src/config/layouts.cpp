@@ -332,9 +332,10 @@ std::vector<std::string> validate(const CabinetConfig& c) {
     const ModelOptions& opt = c.model;
     require(opt.cavitySwitchHz >= 0.0, "model.cavitySwitchHz must be >= 0 (0 = automatic)");
     require(opt.maxCavityModes >= 1, "model.maxCavityModes must be >= 1");
-    require(opt.waveguideDecimation >= 1, "model.waveguideDecimation must be >= 1");
     require(opt.waveguideSections >= 1, "model.waveguideSections must be >= 1");
     require(opt.waveguideMaxModes >= 1, "model.waveguideMaxModes must be >= 1");
+    require(opt.capsuleRadialNodes >= 1, "model.capsuleRadialNodes must be >= 1");
+    require(opt.capsuleAzimuthNodes >= 1, "model.capsuleAzimuthNodes must be >= 1");
     require(opt.openingPatchesX >= 1, "model.openingPatchesX must be >= 1");
     require(opt.openingPatchesY >= 1, "model.openingPatchesY must be >= 1");
 

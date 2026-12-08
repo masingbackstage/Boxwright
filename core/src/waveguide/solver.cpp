@@ -147,7 +147,16 @@ int findSection(const FrontPath::Impl& I, const Vec3& pLocal) {
     const double r = std::hypot(pLocal.x, pLocal.y);
     for (std::size_t i = 0; i < I.wall.sections.size(); ++i) {
         const Section& sec = I.wall.sections[i];
-        if (sec.z1 > sec.z0 && pLocal.z >= sec.z0 && pLocal.z <= sec.z1 && r <= sec.R) return static_cast<int>(i);
+        // Face tolerance, relative to the section length: a point on or within 1e-6 of a section's length beyond a face
+        // belongs to that section. Neighbouring sections share their faces, and the aperture face is where a capsule
+        // plane is placed, but a pose is transformed to the local frame and back, so the same face can land one ulp
+        // outside every section and an exact test leaves the point in none (the cone-rim close mic at 0 cm, D1). The
+        // tolerance stays far above that rounding, far below any physical length, and above the 1 nm on-plane admission
+        // of the engine (MODEL §8.1) for every section longer than 1 mm.
+        constexpr double kFaceRelTol = 1.0e-6;
+        const double tz = kFaceRelTol * (sec.z1 - sec.z0);
+        if (sec.z1 > sec.z0 && pLocal.z >= sec.z0 - tz && pLocal.z <= sec.z1 + tz && r <= sec.R * (1.0 + kFaceRelTol))
+            return static_cast<int>(i);
     }
     return -1;
 }

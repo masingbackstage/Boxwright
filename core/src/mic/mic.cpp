@@ -1,16 +1,52 @@
-// Microphone model (MODEL.md §10): placement relative to the cone, diaphragm averaging over a 7-point disk
-// rule, and the capsule transducer response. The first-order combination alpha*p + (1-alpha)*g is inline in
-// mic.hpp; the gradient g itself is produced by the radiation module (MODEL §8.2).
+// Microphone model (MODEL.md §10): placement relative to the cone, diaphragm averaging over a product rule on the disk
+// (Gauss–Legendre in the radius, uniform in the azimuth), and the capsule transducer response. The first-order
+// combination alpha*p + (1-alpha)*g is inline in mic.hpp; the gradient g itself is produced by the radiation module
+// (MODEL §8.2).
 #include "boxwright/mic/mic.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
+#include <vector>
+
+#include "boxwright/physics/constants.hpp"
 
 namespace bw::mic {
 
 namespace {
 
 constexpr double kDegToRad = std::numbers::pi / 180.0;
+
+// Gauss–Legendre nodes s_i in (0, 1), ascending, with weights w_i summing to 1 (MODEL §10). Newton iteration on P_n from
+// the Tricomi starting guess; the iteration is run to the last bits so the nodes do not depend on the call history.
+// Module-local: the other modules keep their own copies internal.
+void gaussLegendre01(int n, std::vector<double>& s, std::vector<double>& w) {
+    const std::size_t N = static_cast<std::size_t>(n);
+    s.assign(N, 0.0);
+    w.assign(N, 0.0);
+    for (int i = 0; i < n; ++i) {
+        double x = std::cos(std::numbers::pi * (i + 0.75) / (n + 0.5));  // i-th largest root of P_n
+        double dp = 1.0;
+        for (int it = 0; it < 100; ++it) {
+            double p0 = 1.0, p1 = x;  // P_0, P_1
+            for (int k = 2; k <= n; ++k) {
+                const double p2 = ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k;
+                p0 = p1;
+                p1 = p2;
+            }
+            // p1 = P_n(x), p0 = P_{n-1}(x): P_n'(x) = n (x P_n - P_{n-1}) / (x^2 - 1).
+            dp = n * (x * p1 - p0) / (x * x - 1.0);
+            const double dx = p1 / dp;
+            x -= dx;
+            if (std::abs(dx) <= 1e-15) break;
+        }
+        // [-1, 1] weight 2 / ((1 - x^2) P_n'^2), halved for [0, 1]; node s = (1 + x) / 2. Index n-1-i ascends in s.
+        const std::size_t idx = static_cast<std::size_t>(n - 1 - i);
+        s[idx] = 0.5 * (1.0 + x);
+        w[idx] = 1.0 / ((1.0 - x * x) * dp * dp);
+    }
+}
 
 // Q = 1/sqrt(2) for the HP2 and LP2 sections (MODEL §10): the maximally flat (Butterworth) alignment, so each
 // corner sits exactly at -3 dB. It is a filter-design choice, not a physical constant, so it stays local.
@@ -57,27 +93,37 @@ Pose computePose(const MicConfig& m, const Vec3& driverCentre, double referenceP
     return pose;
 }
 
-std::vector<QuadPoint> diaphragmQuadrature(const Pose& pose, double capsuleRadius) {
+std::vector<QuadPoint> diaphragmQuadrature(const Pose& pose, double capsuleRadius, int radialNodes, int azimuthNodes) {
     // No diaphragm (or a non-positive radius, NaN included): the field at the capsule centre alone.
     if (!(capsuleRadius > 0.0)) return {QuadPoint{pose.position, 1.0}};
+    const int nr = std::max(1, radialNodes);
+    const int nphi = std::max(1, azimuthNodes);
 
     Vec3 e1, e2;
     diskBasis(pose.axis.normalized(), e1, e2);
 
-    // 7-point disk rule (Abramowitz & Stegun 25.4.61, MODEL §10): the centre with weight 1/4, and six points on the
-    // circle of radius sqrt(2/3)·a at 60° spacing with weight 1/8 each; the weights sum to 1. Exactness for degree
-    // <= 5: the ring sums of e^{i m phi} vanish for m = 1..5 (the six points are 60° apart), so only the radial
-    // moments survive, and those match the disk through degree 4 (<rho^2> = a^2/2, <rho^4> = a^4/3).
-    const double ringRadius = std::sqrt(2.0 / 3.0) * capsuleRadius;
+    // Product rule (MODEL §10). The disk average is (1/(pi a^2)) ∫∫ f dA = 2 ∫_0^1 s F(s) ds, with F(s) the azimuthal
+    // mean of f at radius s·a. Gauss–Legendre in s integrates the smooth F with the measure 2s (weights 2 s_i w_i, which
+    // sum to 1 on [0, 1]); the uniform azimuths share each radial weight equally. The exactness degree is in mic.hpp.
+    std::vector<double> s, w;
+    gaussLegendre01(nr, s, w);
     std::vector<QuadPoint> points;
-    points.reserve(7);
-    points.push_back({pose.position, 0.25});
-    for (int k = 0; k < 6; ++k) {
-        const double phi = static_cast<double>(k) * (std::numbers::pi / 3.0);
-        const Vec3 offset = e1 * (ringRadius * std::cos(phi)) + e2 * (ringRadius * std::sin(phi));
-        points.push_back({pose.position + offset, 0.125});
+    points.reserve(static_cast<std::size_t>(nr) * static_cast<std::size_t>(nphi));
+    for (int i = 0; i < nr; ++i) {
+        const std::size_t si = static_cast<std::size_t>(i);
+        const double rho = capsuleRadius * s[si];
+        const double weight = 2.0 * s[si] * w[si] / static_cast<double>(nphi);
+        for (int l = 0; l < nphi; ++l) {
+            const double phi = 2.0 * std::numbers::pi * static_cast<double>(l) / static_cast<double>(nphi);
+            const Vec3 offset = e1 * (rho * std::cos(phi)) + e2 * (rho * std::sin(phi));
+            points.push_back({pose.position + offset, weight});
+        }
     }
     return points;
+}
+
+std::vector<QuadPoint> diaphragmQuadrature(const Pose& pose, double capsuleRadius) {
+    return diaphragmQuadrature(pose, capsuleRadius, constants::kCapsuleRadialNodes, constants::kCapsuleAzimuthNodes);
 }
 
 cplx capsuleResponse(const MicModel& m, double f) {

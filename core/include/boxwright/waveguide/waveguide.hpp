@@ -105,6 +105,8 @@ public:
         std::vector<cplx> c;                // [j·M + n]
         std::vector<std::size_t> outside;   // indices of points outside the waveguide
     };
+    // Throws std::invalid_argument when no point with a nonzero weight lies inside the waveguide: the operator would be
+    // all zero, a silent IR (MODEL §8.1). Points outside are listed in `outside`, as above.
     InteriorAnchors interiorMicAnchors(const std::vector<Vec3>& pointsLocal, const std::vector<double>& weights,
                                        const Vec3& axisLocal, double alpha) const;
     void interiorMicOperator(const InteriorAnchors& anchors, std::vector<cplx>& op) const;
