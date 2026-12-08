@@ -470,9 +470,9 @@ summed over the bins. It is a diagnostic and does not enter the IR. The lowest t
 
 ### 9.6 Cache layers, cost and determinism
 
-- **Panel geometry layer** (after L2 and L3 of §12.1): plate modes, $S$, $I$, $Z_a$, and the baffle mode transfers per mic pose. Keyed by the fields these read: wall dimensions and thicknesses, material and its moduli, density and loss, tolex flag, boundary, cutout centres and radii, back type, mic pose and pattern, and the grid. This layer is not yet in the §12.1 table; the row is to be added when that table is next edited.
+- **Panel geometry layer** (after L2 and L3 of §12.1): plate modes, $S$, $I$, $Z_a$, and the baffle mode transfers per mic pose. Keyed by the fields these read: wall dimensions and thicknesses, material and its moduli, density and loss, tolex flag, boundary, cutout centres and radii, back type, mic pose and pattern, and the grid. It is row L2b of the §12.1 table.
 - **Per-bin solve** (L4): $\mathbf A$, $\Delta\mathbf Z$ and $\boldsymbol\xi$ are recomputed at each regeneration and not cached.
-- Cost per bin: forming $\mathbf B$ costs $M^2N_c$ complex multiply-adds and the factorisation of $\mathbf A$ about $M^3/3$, with $M\approx50$ plate modes and $N_c\approx38$ cavity modes in the default 1×12 (to be measured). This sits outside the §12.2 budget and is reported by the bench.
+- Cost per bin: forming $\mathbf B$ costs $M^2N_c$ complex multiply-adds and the factorisation of $\mathbf A$ about $M^3/3$, with the measured $M=36$ plate modes and $N_c=65$ cavity modes of the default 1×12 at $f_c=2$ kHz ($M=77$ and $N_c=416$ at 4 kHz). Measured in phase 4 with `cabgen bench` (10 runs), the coupled solve (L4) costs about 3 s per regeneration with panels on, against about 32 ms with panels off. This sits outside the §12.2 budget and is reported by the bench.
 - Determinism: each bin is computed independently, and sums run in a fixed order over modes and bins. The result does not depend on the thread count.
 
 ### 9.7 Validity, limits and checks
@@ -547,9 +547,10 @@ All three are a single real scalar applied to $h$. No frequency-dependent proces
 | L1 front path | $Z^f_i(\omega)$, $T_i(\omega)$, interior-field operator | L0, mounting, $t_b$, cutout, edge profile, $t_g$, grid |
 | L2 cavity | Mode list, disk/patch-averaged shapes, damping, residual masses, port set | W/H/D, $t_w$, $t_b$, $t_{back}$, layout, lining/fill, back type/opening, $T$, mounting (rear duct) |
 | L3 radiation | Aperture/edge/rear delay-histogram spectra $G(\omega)$ | Mic pose & type geometry, layout, aperture radii, baffle W/H, back geometry, grid |
+| L2b panels (§9.6) | Plate modes, $S$, $I$, $Z_a$ and the coupling set's $G_n$; mic-pose transfers $\mathbf T_k$ (keyed also by the cavity layer and the pose) | Wall W/H/D, $t_w$, $t_b$, $t_{back}$, material moduli, density and loss, tolex, boundary, cutouts, back type, $f_c$, L2, grid; the transfers also by mic pose and pattern |
 | L4 solve | Per-frequency coupled solve, IFFT, trim, fade, normalization | Everything (cheap: driver electrical, amp, wiring) |
 
-Dragging a mic recomputes L3+L4; dragging cabinet width recomputes L2+L3+L4; changing amp impedance recomputes L4 only.
+Dragging a mic recomputes L3+L4; dragging cabinet width recomputes L2+L3+L4; changing amp impedance recomputes L4 only. With panels on, a mic drag also re-makes the L2b transfers, and a width drag re-makes L2b.
 
 ### 12.2 Budget (target: < 30 ms per regeneration at 48 kHz, $N_{out}=2048$, $N_{fft}=8192$, 4097 bins, single 2.5 GHz core + up to 4 worker threads)
 
@@ -585,6 +586,9 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 | BTM diffraction | exact for infinite wedge, 1st/2nd order | higher orders | neglected (small) |
 | Mic first-order + capsule | generic first-order mics | real multi-port capsules | limitation |
 | Panels (Kirchhoff) | $h < \lambda_{bending}/6$ | thick-plate effects | limitation; ≥ 10 kHz irrelevant |
+| Panel exterior radiation (monopole) | $kL\lesssim1$: about 90 Hz for a 0.6 m wall | zero-net-volume modes radiate nothing; their radiation damping is inaccurate | §9.4, §9.7 |
+| Plate–cavity coupling | plate and cavity modes with $f\le f_c=2$ kHz | modes above $f_c$ stay in the cavity only | §9.2, §9.7 |
+| Panel field at the microphone | microphone in front of the baffle plane ($z>0$) | behind it the panel field is skipped, with a warning | §9.4 |
 
 ---
 
@@ -606,11 +610,14 @@ Computed from the model, not from the IR: system resonance $f_c$ and $Q_{tc}$ (f
 14. **Panel boundaries** are simply supported (default) or clamped; real joints lie between these (§9.1). Driver frames and their stiffness are not modelled (§9.1).
 15. **Panel cutouts** are treated by Rayleigh–Ritz over the perforated wall. The result is an upper bound whose accuracy for large holes, such as a 12-inch baffle cutout, is not established (§9.1).
 16. **Exterior radiation of the walls is a monopole (net-volume) model** (§9.2, §9.7). It is accurate for $kL\lesssim1$, roughly 90 Hz for a 0.6 m wall. Above that, zero-net-volume modes radiate nothing in this model, and the radiation damping of the others is inaccurate. The modal radiation-impedance matrix is the next model and is not implemented in phase 4.
-17. **Plate–cavity coupling is truncated** to plate and cavity modes below 2 kHz (§9.2). Cavity modes above that stay in the cavity model but do not couple to the walls, and the continuum does not couple at all.
+17. **Plate–cavity coupling is truncated** to plate and cavity modes below 2 kHz (§9.2). Cavity modes above that stay in the cavity model but do not couple to the walls, and the continuum does not couple at all. Measured in phase 4: raising f_c from 2 kHz to 4 kHz moves the mouth correction by 5.2 % of its band peak, at the lowest back-wall mode (164 Hz) (`[panel][convergence]`).
 18. **Panel radiation to the microphone** uses the distributed Rayleigh integral only for the baffle. The other walls are monopoles with first-order edge diffraction (second order for the back), and a side wall uses only the one front edge it meets (§9.4).
 19. **Open and half-open backs**: panel coupling uses the closed-box modes for the driver ports and does not couple the opening patches to the walls (§9.2).
 20. **Tolex** is added mass and loss. Constrained-layer effects of the fabric are not modelled (§9.3).
 21. **Panel cost** is outside the §12.2 budget. The per-bin coupled solve is O(M²N_c + M³) (§9.6); the phase-4 bench reports the measured time.
+22. **Cutouts and openings** are integrated over the wall minus its cutouts by polar quadrature (§9.1), not on a grid mask. A cutout or opening that does not lie inside its wall is rejected: the engine then keeps the walls rigid and reports `panels: wall geometry rejected`.
+23. **Equal-area radius.** The exterior impedance $Z_a$ of each wall is that of a baffled piston of equal area $a=\sqrt{wh/\pi}$ (§9.2), and the edge paths use the same radius in their grazing directivity (§9.4). The rectangular wall is replaced by that disk for these terms, and the error of the replacement is not estimated.
+24. **Microphone behind the baffle plane.** For a microphone at $z\le0$, inside the cabinet, the panel field of §9.4 is not evaluated. The walls still load the cavity (ΔZ and ξ) and f_pan is still reported, and the engine warns. The default microphone (2 cm from the dust cap) lies there for the default cabinet, at z = −40.9 mm, so the default IR carries no panel radiation.
 
 ---
 
@@ -635,9 +642,11 @@ Additional internal tests: duct mode-matching convergence in $N_s, N_b$; wavegui
 ## 17. References
 
 - Beranek, L. & Mellow, T. (2012). *Acoustics: Sound Fields and Transducers.* Academic Press. (radiation impedances, end corrections, T/S)
+- Blevins, R. D. (1979). *Formulas for Natural Frequency and Mode Shape.* Van Nostrand Reinhold. (plate and beam frequencies, simply supported and clamped edges)
 - Small, R. H. (1972–73). Closed-box loudspeaker systems, Parts I–II. *JAES* 20/21.
 - Wright, J. R. (1990). An empirical model for loudspeaker motor impedance. *JAES* 38(10).
 - Leach, W. M. (2002). Loudspeaker voice-coil inductance losses. *JAES* 50(6). (LR-2 / semi-inductance)
+- Leissa, A. W. (1969). *Vibration of Plates.* NASA SP-160. (plate modes; the clamped square λ² = 35.99 of §9.7)
 - Grafton, P. E. & Strome, D. R. (1963). Analysis of axisymmetrical shells by the direct stiffness method. *AIAA J.* 1(10).
 - Pagneux, V., Amir, N. & Kergomard, J. (1996). A study of wave propagation in varying cross-section waveguides by modal decomposition. *JASA* 100(4).
 - Kemp, J. A. (2002). *Theoretical and experimental study of wave propagation in brass musical instruments.* PhD thesis, Univ. of Edinburgh. (multimodal stepped ducts)
