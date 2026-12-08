@@ -10,6 +10,7 @@
 #include "boxwright/math/types.hpp"
 #include "boxwright/panel/panel.hpp"
 #include "boxwright/physics/air.hpp"
+#include "boxwright/physics/constants.hpp"
 
 namespace bw::panel {
 
@@ -17,6 +18,9 @@ struct CouplingOptions {
     // false: the walls do not move the mouth, so ΔZ ≡ 0 and ξ ≡ 0 exactly (the rigid-wall result of §5). This is a test
     // switch; the engine uses true whenever enablePanels is set.
     bool coupleWalls = true;
+    // Limit f_c of the coupling sets (MODEL §9.2): cavity and plate modes with f ≤ maxHz couple to the walls. The engine keeps
+    // the default; the convergence test (MODEL §9.7) changes it.
+    double maxHz = constants::kPanelCouplingMaxHz;
 };
 
 // One coupled plate mode: a mode of wall `wall` (an index into walls()) with f_k ≤ f_c (MODEL §9.2).

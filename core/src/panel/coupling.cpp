@@ -43,7 +43,7 @@ PanelCoupling::PanelCoupling(const CabinetConfig& c, const cavity::CavityModel& 
 PanelCoupling::PanelCoupling(std::vector<PlateSpec> walls, const cavity::CavityModel& cavity, const Air& air,
                              const FrequencyGrid& grid, const CouplingOptions& opt)
     : grid_(grid), opt_(opt), walls_(std::move(walls)) {
-    const double fc = constants::kPanelCouplingMaxHz;
+    const double fc = opt.maxHz;  // f_c of §9.2 (the engine's default is kPanelCouplingMaxHz)
     cavityData_ = cavity.couplingData(fc);
     nd_ = cavityData_.numDrivers;
     nc_ = static_cast<int>(cavityData_.modes.size());
@@ -106,13 +106,26 @@ PanelCoupling::PanelCoupling(std::vector<PlateSpec> walls, const cavity::CavityM
     for (std::size_t k = 0; k < M; ++k) modes_[k].I = S_[n0 * M + k];
 
     // Exterior impedance of each wall at every bin (§9.2, §9.6 geometry layer). Zero at the DC bin.
-    za_.assign(walls_.size() * static_cast<std::size_t>(nb), cplx{});
-    for (std::size_t w = 0; w < walls_.size(); ++w)
+    // The impedance depends only on the wall's size and the bin, so walls of identical size (baffle and back, the two sides,
+    // top and bottom) get bit-identical rows. Each size is evaluated once; a later wall of that size copies the row.
+    const std::size_t NB = static_cast<std::size_t>(nb);
+    za_.assign(walls_.size() * NB, cplx{});
+    for (std::size_t w = 0; w < walls_.size(); ++w) {
+        std::size_t src = w;  // the first earlier wall of the same size
+        for (std::size_t v = 0; v < w; ++v)
+            if (walls_[v].a == walls_[w].a && walls_[v].b == walls_[w].b) {
+                src = v;
+                break;
+            }
+        if (src != w) {  // src < w, so its row is already filled
+            for (std::size_t b = 0; b < NB; ++b) za_[w * NB + b] = za_[src * NB + b];
+            continue;
+        }
         for (int b = 1; b < nb; ++b) {
             const double k = kTwoPi * (b * grid_.sampleRate / grid_.nfft) / air.c;
-            za_[w * static_cast<std::size_t>(nb) + static_cast<std::size_t>(b)] =
-                radiation::baffledRectImpedance(k, walls_[w].a, walls_[w].b, air);
+            za_[w * NB + static_cast<std::size_t>(b)] = radiation::baffledRectImpedance(k, walls_[w].a, walls_[w].b, air);
         }
+    }
 
     // Modal Green's functions of the coupling set at every bin (§9.2). The cavity's own function of fMaxHz gives the
     // same set and order as couplingData.
