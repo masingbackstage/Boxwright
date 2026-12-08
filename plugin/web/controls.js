@@ -6,18 +6,26 @@
 // (sliderDragStarted … sliderDragEnded), and the values sent during it are coalesced to one per frame.
 // Double-click the readout (or press Enter on it) to type a value; it is clamped to the host's range.
 // Choices are <select>s filled from the host's choice list. Booleans are switches.
+// A validation message about a control is shown under that control (setIssues; view-model.js).
 //
 // Nothing here computes acoustics: this module only maps values to controls and back.
 
 import { el } from "./dom.js";
 import { GROUPS, PARAMS } from "./params.js";
 import { clamp, formatValue, normalisedToScaled, parseNumber, scaledToNormalised } from "./mapping.js";
+import { controlsForError, readableError } from "./view-model.js";
 
 const GESTURE_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
+
+// The line under a control that carries the validation messages about it.
+function issueLine() {
+  return el("p", { class: "ctl-issue", hidden: true });
+}
 
 export function createControls({ bridge, root, nativeFunction, onChanged = () => {} }) {
   const bindings = new Map(); // id → { valueOf(), text?() }
   const genericBadges = [];
+  const issueSlots = new Map(); // id → { row, issue, input }
 
   for (const group of GROUPS) {
     const section = el("section", { class: "group", "aria-labelledby": `grp-${group.id}` });
@@ -55,7 +63,9 @@ export function createControls({ bridge, root, nativeFunction, onChanged = () =>
     const readout = el("span", { class: "ctl-value", tabindex: "0", title: "Double-click (or press Enter) to type a value" }, "—");
     const head = el("div", { class: "ctl-head" }, el("label", { class: "ctl-label", for: inputId }, spec.label), readout);
     const slider = el("input", { type: "range", id: inputId, min: "0", max: "1", step: "any", value: "0", disabled: "" });
-    const row = el("div", { class: "ctl ctl-float", "data-param": spec.id, "data-ready": "false", title: spec.help }, head, slider);
+    const issue = issueLine();
+    const row = el("div", { class: "ctl ctl-float", "data-param": spec.id, "data-ready": "false", title: spec.help }, head, slider, issue);
+    issueSlots.set(spec.id, { row, issue, input: slider });
 
     let ready = false;
     let dragging = false;
@@ -136,7 +146,7 @@ export function createControls({ bridge, root, nativeFunction, onChanged = () =>
         type: "text",
         class: "ctl-edit",
         inputmode: "decimal",
-        "aria-label": `${spec.label} value`,
+        "aria-label": spec.unit ? `${spec.label} (${spec.unit})` : spec.label,
         value: state.getScaledValue().toFixed(spec.decimals ?? 1),
       });
       head.replaceChild(field, readout);
@@ -204,7 +214,9 @@ export function createControls({ bridge, root, nativeFunction, onChanged = () =>
       head.append(badge);
       genericBadges.push(badge);
     }
-    const row = el("div", { class: "ctl ctl-choice", "data-param": spec.id, "data-ready": "false", title: spec.help }, head, select);
+    const issue = issueLine();
+    const row = el("div", { class: "ctl ctl-choice", "data-param": spec.id, "data-ready": "false", title: spec.help }, head, select, issue);
+    issueSlots.set(spec.id, { row, issue, input: select });
 
     let ready = false;
     const names = () => state.properties.choices ?? [];
@@ -246,12 +258,15 @@ export function createControls({ bridge, root, nativeFunction, onChanged = () =>
     const state = bridge.getToggleState(spec.id);
     const inputId = `ctl-${spec.id}`;
     const input = el("input", { type: "checkbox", role: "switch", id: inputId, disabled: "" });
+    const issue = issueLine();
     const row = el(
       "div",
       { class: "ctl ctl-toggle", "data-param": spec.id, "data-ready": "false", title: spec.help },
       el("label", { class: "ctl-label", for: inputId }, spec.label),
       input,
+      issue,
     );
+    issueSlots.set(spec.id, { row, issue, input });
 
     let ready = false;
     const showHost = () => {
@@ -294,6 +309,25 @@ export function createControls({ bridge, root, nativeFunction, onChanged = () =>
     // status.generic: shows or hides the "generic / approximated" badges next to speaker and mic.
     setGeneric(flag) {
       for (const badge of genericBadges) badge.hidden = !flag;
+    },
+    // The validation messages from the status event, each shown under the control it is about (view-model.js).
+    // A message about no single control is not shown here; main.js lists every message above the controls.
+    setIssues(messages) {
+      const byId = new Map();
+      for (const message of messages) {
+        for (const id of controlsForError(message)) {
+          if (!byId.has(id)) byId.set(id, []);
+          byId.get(id).push(readableError(message));
+        }
+      }
+      for (const [id, slot] of issueSlots) {
+        const lines = [...new Set(byId.get(id) ?? [])];
+        slot.issue.replaceChildren(...lines.map((text) => el("span", { class: "ctl-issue-line" }, text)));
+        slot.issue.hidden = lines.length === 0;
+        slot.row.classList.toggle("has-issue", lines.length > 0);
+        if (lines.length) slot.input.setAttribute("aria-invalid", "true");
+        else slot.input.removeAttribute("aria-invalid");
+      }
     },
   };
 }

@@ -22,6 +22,7 @@
     <header class="topbar">
       <h1 class="brand">Boxwright</h1>
       <span id="backend-badge" class="backend-badge" hidden></span>
+      <span class="build-status"><span id="build-spinner" class="spinner" hidden aria-hidden="true"></span><span id="build-text" role="status">Not built yet</span></span>
       <span class="topbar-spacer"></span>
       <span class="hint">Drag the microphone in the 3D view. Drag the amber handle, or hold Shift, to change its distance.</span>
     </header>
@@ -59,10 +60,15 @@
       </div>
 
       <aside class="right" aria-label="Controls">
+        <section id="presets" class="group presets" aria-labelledby="grp-presets">
+          <h2 id="grp-presets" class="group-title">Preset</h2>
+          <div id="presets-body"></div>
+        </section>
         <section id="snapshots" class="group snapshots" aria-labelledby="grp-snapshots">
           <h2 id="grp-snapshots" class="group-title">A/B snapshots</h2>
           <div id="snapshots-body"></div>
         </section>
+        <div id="issues" class="issues" role="alert" hidden></div>
         <div id="controls-body" class="controls"></div>
         <section id="export" class="group export" aria-labelledby="grp-export">
           <h2 id="grp-export" class="group-title">Export IR</h2>

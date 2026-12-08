@@ -122,8 +122,8 @@ test("section 4 event and native names are the ones the UI uses and the mock imp
   assert.ok(nativesPart, "section 4 native function table not found");
   const events = [...new Set(tableRows(eventsPart).map((r) => backticked(r[0])).filter(Boolean))].sort();
   const natives = [...new Set(tableRows(nativesPart).map((r) => backticked(r[0])).filter(Boolean))].sort();
-  assert.deepEqual(events, ["diagnostics", "geometry", "ir", "snapshots", "status"]);
-  assert.deepEqual(natives, ["exportIr", "recallSnapshot", "requestState", "setMicPosition", "storeSnapshot", "toggleSnapshot", "useTypicalSize"]);
+  assert.deepEqual(events, ["diagnostics", "geometry", "ir", "presets", "snapshots", "status"]);
+  assert.deepEqual(natives, ["exportIr", "loadPreset", "recallSnapshot", "requestState", "setMicPosition", "storeSnapshot", "toggleSnapshot", "useTypicalSize"]);
 
   // The UI sources: every .js file in plugin/web (vendor/ is a directory and is skipped).
   const ui = readdirSync(WEB)
@@ -166,4 +166,26 @@ test("setMicPosition sends the three cm fields section 4 names", () => {
   for (const field of ["offsetX", "offsetY", "distance"]) {
     assert.match(setMic.slice(0, 400), new RegExp(field), `mock.js reads ${field}`);
   }
+});
+
+// The mock's speaker and mic names are the host's: the names in presets/ (the cabinet files carry the speaker, the mic
+// files their own name), in the order builtinSpeakers() and builtinMics() give.
+test("speaker and mic choices are the host's names, read from the preset files", () => {
+  const micNames = ["dynamic-cardioid-generic", "ribbon-fig8-generic", "sdc-generic", "large-diaphragm-condenser-generic", "dynamic-421-style-generic"]
+    .map((file) => JSON.parse(read(`../../../presets/mics/${file}.json`)).name);
+  const mic = specOf("mic");
+  assert.deepEqual(mic.mockChoices, micNames, "mic choices, in builtinMics() order");
+
+  const speakerNames = new Map();
+  for (const file of readdirSync(new URL("../../../presets/cabinets/", import.meta.url))) {
+    if (!file.endsWith(".json")) continue;
+    const speaker = JSON.parse(read(`../../../presets/cabinets/${file}`)).speaker;
+    speakerNames.set(speaker.id, speaker.name);
+  }
+  const speaker = specOf("speaker");
+  assert.deepEqual(
+    speaker.mockChoices,
+    [speakerNames.get("generic-12-ceramic"), speakerNames.get("generic-12-alnico"), speakerNames.get("generic-12-highpower"), "Custom"],
+    "speaker choices, in builtinSpeakers() order, then Custom",
+  );
 });

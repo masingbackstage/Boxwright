@@ -11,6 +11,7 @@
 import { PARAMS, PARAM_BY_ID, MOCK_TYPICAL_SIZE_CM } from "./params.js";
 import { clamp, normalisedToScaled, scaledToNormalised } from "./mapping.js";
 import { SNAPSHOT_EXCLUDED_IDS, SNAPSHOT_SLOTS, soundDiffers, toggleTarget } from "./snapshot-model.js";
+import { MOCK_PRESETS } from "./mock-presets.js";
 
 // ---------------------------------------------------------------- JUCE-shaped objects ---------------
 class ListenerList {
@@ -112,8 +113,9 @@ const DRIVER_SPACING = 0.31; // layouts: 0.31 m centre spacing
 const TRAVEL_FS = 80; // generic 12" f_s, Hz
 const TS = { Re: 6.2, Le: 0.25e-3, Bl: 13.3, Mms: 0.0285, Cms: 1.38872e-4, Rms: 2.0, Vas: 0.056 };
 
-const SPEAKER_NAMES = ["Generic 12\" ceramic guitar speaker", "Generic 12\" alnico guitar speaker", "Generic 12\" high-power guitar speaker", "Custom"];
-const MIC_NAMES = ["Dynamic cardioid (57-style), generic", "Ribbon figure-8, generic", "Small-diaphragm condenser, generic"];
+// The host's layoutName() and backTypeName() strings (plugin/src/EventPayloads.cpp). Speaker and mic names come from params.js.
+const LAYOUT_NAMES = ["1x12", "2x12", "4x12", "4x12-oversized"];
+const BACK_NAMES = ["closed", "open", "halfOpen"];
 
 function complex(re, im) {
   return { re, im };
@@ -159,6 +161,7 @@ export function createMockBackend() {
   const snapshotIds = PARAMS.map((spec) => spec.id).filter((id) => !SNAPSHOT_EXCLUDED_IDS.includes(id));
   const bank = { active: null, slots: { A: null, B: null } };
   let lastSnapshotJson = "";
+  let loadedPreset = null; // the preset last loaded; null until one is (the host reports -1, PARAMS.md §4)
 
   for (const spec of PARAMS) {
     if (spec.type === "float") model[spec.id] = spec.def;
@@ -209,13 +212,18 @@ export function createMockBackend() {
     }
   }
 
-  // Host-side setter used by the UI (through states) and by native functions. Clamps to the range.
-  function hostSet(id, value) {
+  // Sets a parameter in the mock's model, clamped to its range, with no echo and no event.
+  function assign(id, value) {
     const spec = PARAM_BY_ID.get(id);
     if (!spec) return;
     if (spec.type === "float") model[id] = clamp(Number(value), spec.min, spec.max);
     else if (spec.type === "choice") model[id] = clamp(Math.round(Number(value)), 0, choicesOf(spec).length - 1);
     else model[id] = !!value;
+  }
+
+  // Host-side setter used by the UI (through states) and by native functions. Clamps to the range.
+  function hostSet(id, value) {
+    assign(id, value);
     // Echo to the JS states asynchronously, like the host's valueChanged after an APVTS change.
     setTimeout(() => refreshState(id), 0);
     onModelChanged(id);
@@ -344,24 +352,30 @@ export function createMockBackend() {
     const d = dims();
     const errors = [];
     const iw = d.W - 2 * d.tw, ih = d.H - 2 * d.tw, id = d.D - d.tb - d.tback;
-    if (iw <= 0 || ih <= 0 || id <= 0) errors.push("Internal dimensions must be positive: wall, baffle or back thickness is too large for the external size.");
+    // The wording follows the host's (core/src/config/layouts.cpp), so view-model.js can put each message under its control.
+    const MIN_INTERNAL = 0.02; // m, kMinInternal in layouts.cpp
+    if (iw <= MIN_INTERNAL) errors.push(`internal width W - 2*wallThickness = ${iw.toFixed(3)} m must exceed 0.02 m`);
+    if (ih <= MIN_INTERNAL) errors.push(`internal height H - 2*wallThickness = ${ih.toFixed(3)} m must exceed 0.02 m`);
+    if (id <= MIN_INTERNAL) errors.push(`internal depth D - baffleThickness - backThickness = ${id.toFixed(3)} m must exceed 0.02 m`);
     const margin = 0.01;
     const fits = d.drivers.every((c) => c.x - d.cutoutR - margin >= 0 && c.x + d.cutoutR + margin <= d.W && c.y - d.cutoutR - margin >= 0 && c.y + d.cutoutR + margin <= d.H);
-    if (!fits) errors.push(`Drivers do not fit on the baffle: ${d.layout} needs a larger baffle or a smaller cutout.`);
-    if (d.drivers.length > 1 && DRIVER_SPACING < 2 * d.cutoutR + 0.01) errors.push("Cutouts overlap: reduce the cutout diameter or use a larger layout spacing.");
+    if (!fits) errors.push(`driver cutout (radius ${d.cutoutR.toFixed(3)} m) must lie on the baffle, at least 1 cm inside every edge`);
+    if (d.drivers.length > 1 && DRIVER_SPACING < 2 * d.cutoutR + 0.01) errors.push(`driver 1 cutout overlaps driver 2: centre distance ${DRIVER_SPACING.toFixed(3)} m is less than 2 x cutout radius`);
     return errors;
   }
 
   function statusPayload(state) {
     const errors = validationErrors();
-    const speakerIdx = clamp(model.speaker, 0, SPEAKER_NAMES.length - 1);
-    const micIdx = clamp(model.mic, 0, MIC_NAMES.length - 1);
+    const speakers = choicesOf(PARAM_BY_ID.get("speaker"));
+    const mics = choicesOf(PARAM_BY_ID.get("mic"));
+    const speakerIdx = clamp(model.speaker, 0, speakers.length - 1);
+    const micIdx = clamp(model.mic, 0, mics.length - 1);
     return {
       state: state ?? (errors.length ? "invalid" : "idle"),
       errors,
-      speakerName: SPEAKER_NAMES[speakerIdx],
-      speakerProvenance: speakerIdx === 3 ? "custom (unverified)" : "generic / approximated",
-      micName: MIC_NAMES[micIdx],
+      speakerName: speakers[speakerIdx],
+      speakerProvenance: speakerIdx === speakers.length - 1 ? "custom (unverified)" : "generic / approximated",
+      micName: mics[micIdx],
       generic: true,
     };
   }
@@ -537,6 +551,27 @@ export function createMockBackend() {
     }
   }
 
+  // ------------------------------------------------ cabinet presets (PARAMS.md §4: loadPreset and presets)
+  function presetsPayload() {
+    const speakers = choicesOf(PARAM_BY_ID.get("speaker"));
+    return {
+      presets: MOCK_PRESETS.map((p) => ({
+        id: p.id,
+        name: p.name,
+        provenance: p.provenance,
+        note: p.note,
+        generic: p.generic,
+        layout: LAYOUT_NAMES[p.values.layout],
+        backType: BACK_NAMES[p.values.backType],
+        widthCm: p.values.width,
+        heightCm: p.values.height,
+        depthCm: p.values.depth,
+        speakerName: speakers[p.values.speaker],
+      })),
+      loaded: loadedPreset ?? -1,
+    };
+  }
+
   // ------------------------------------------------ native functions (JS → host)
   const natives = {
     exportIr(args) {
@@ -558,12 +593,30 @@ export function createMockBackend() {
     requestState() {
       emit("geometry", geometryPayload());
       emit("status", statusPayload(lastStatusState === "generating" ? "generating" : undefined));
+      emit("presets", presetsPayload());
       emitSnapshots(true);
       if (lastDiagnostics) dispatch("diagnostics", lastDiagnostics);
       if (lastIr) dispatch("ir", lastIr);
       // The plugin generates an IR when it starts; the mock does the same when it has none yet.
       if (!lastIr) regenerate();
       return { ok: true };
+    },
+    // A preset is one change for the host: every cabinet value is set, the geometry goes out once and one regeneration
+    // covers it. The mock sets the cabinet group only; the host also clears the environment and model options (PARAMS.md §4).
+    loadPreset(args) {
+      const index = args && Number.isInteger(args.index) ? args.index : -1;
+      if (index < 0 || index >= MOCK_PRESETS.length) return { ok: false, index, error: "Unknown cabinet preset." };
+      for (const [id, value] of Object.entries(MOCK_PRESETS[index].values)) {
+        assign(id, value);
+        setTimeout(() => refreshState(id), 0);
+      }
+      loadedPreset = index;
+      log.push({ call: "loadPreset", index });
+      emit("geometry", geometryPayload());
+      emit("presets", presetsPayload());
+      scheduleRegenerate();
+      emitSnapshots();
+      return { ok: true, index, error: "" };
     },
     setMicPosition(args) {
       // One gesture in the host: the three parameters are set together, then the geometry is sent once.
