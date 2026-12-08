@@ -25,7 +25,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build g++-12 && echo "CXX=g++-12" >> $GITHUB_ENV && echo "CC=gcc-12" >> $GITHUB_ENV
       - name: Cache FetchContent
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/release/_deps
           key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
@@ -74,7 +74,7 @@ jobs:
           nuget install Microsoft.Web.WebView2 -Version $env:WEBVIEW2_VERSION -OutputDirectory "$env:RUNNER_TEMP\webview2"
           "BW_WEBVIEW2_ARGS=-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$($env:RUNNER_TEMP -replace '\\','/')/webview2" >> $env:GITHUB_ENV
       - name: Cache FetchContent
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/plugin/_deps
           key: plugin-deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake', 'plugin/CMakeLists.txt') }}

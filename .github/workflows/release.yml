@@ -95,7 +95,7 @@ jobs:
           Compress-Archive -Path $env:BW_PKG -DestinationPath "$env:BW_PKG.zip"
           $h = (Get-FileHash -Algorithm SHA256 "$env:BW_PKG.zip").Hash.ToLowerInvariant()
           "$h  $env:BW_PKG.zip" | Set-Content "$env:BW_PKG.zip.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.BW_PKG }}
           path: |
@@ -112,7 +112,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
