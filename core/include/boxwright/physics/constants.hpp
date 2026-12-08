@@ -115,4 +115,10 @@ inline constexpr int kPanelGaussPoints = 32;              // –
 // Clamped–clamped beam eigenvalues β_p·a, p = 1..6, for X(u) of MODEL §9.1 (Blevins 1979; Leissa 1969, NASA SP-160).
 inline constexpr double kClampedBeamRoots[6] = {4.730041, 7.853205, 10.995608, 14.137168, 17.278760, 20.420352};  // –
 
+// Diaphragm averaging (MODEL §10): a product rule, Gauss–Legendre in ρ/a times uniform azimuths over the capsule's disk.
+// These are the default orders of the configuration (model.capsuleRadialNodes, model.capsuleAzimuthNodes); the values
+// are the ones that meet the doubling criterion of MODEL §10 on the reference cases (see the convergence test).
+inline constexpr int kCapsuleRadialNodes = 12;            // –
+inline constexpr int kCapsuleAzimuthNodes = 16;           // –
+
 } // namespace bw::constants

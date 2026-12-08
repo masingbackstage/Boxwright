@@ -545,7 +545,8 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
                 auto* radv = &radAll->drivers;
                 // Reference plane (MODEL §10): local z → cabinet z is z_cab = z_local − baffleFrontZ (micPoseNow).
                 const mic::Pose pose = micPoseNow();
-                const auto quad = mic::diaphragmQuadrature(pose, cfg.mic.model.capsuleRadius);
+                const auto quad = mic::diaphragmQuadrature(pose, cfg.mic.model.capsuleRadius,
+                                                           cfg.model.capsuleRadialNodes, cfg.model.capsuleAzimuthNodes);
                 const double alpha = cfg.mic.model.pattern;
 
                 // Driver centres in the cabinet frame (z = 0 at the baffle front plane) and the waveguide that holds the
@@ -816,7 +817,8 @@ IrResult IrEngine::generate(const CabinetConfig& configIn, const RenderSpec& spe
             // cabinet: the walls still load the cavity, the panel field is left out, and that is reported.
             const mic::Pose pose = micPoseNow();
             if (pose.position.z > 0.0) {
-                const auto quad = mic::diaphragmQuadrature(pose, cfg.mic.model.capsuleRadius);
+                const auto quad = mic::diaphragmQuadrature(pose, cfg.mic.model.capsuleRadius,
+                                                           cfg.model.capsuleRadialNodes, cfg.model.capsuleAzimuthNodes);
                 panel::MicPose mp;
                 mp.alpha = cfg.mic.model.pattern;
                 std::vector<double> key;  // the transfers are a function of the coupling (cavKey) and of these numbers

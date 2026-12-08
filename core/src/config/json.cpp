@@ -429,6 +429,8 @@ void readModelOptions(const ObjectReader& o, ModelOptions& m) {
     o.integer("waveguideDecimation", m.waveguideDecimation);  // legacy: read and ignored (MODEL §4.2), never written
     o.integer("waveguideSections", m.waveguideSections);
     o.integer("waveguideMaxModes", m.waveguideMaxModes);
+    o.integer("capsuleRadialNodes", m.capsuleRadialNodes);
+    o.integer("capsuleAzimuthNodes", m.capsuleAzimuthNodes);
     o.integer("openingPatchesX", m.openingPatchesX);
     o.integer("openingPatchesY", m.openingPatchesY);
     o.boolean("enableBreakup", m.enableBreakup);
@@ -599,6 +601,8 @@ json modelOptionsJson(const ModelOptions& m) {
     j["maxCavityModes"] = m.maxCavityModes;
     j["waveguideSections"] = m.waveguideSections;
     j["waveguideMaxModes"] = m.waveguideMaxModes;
+    j["capsuleRadialNodes"] = m.capsuleRadialNodes;
+    j["capsuleAzimuthNodes"] = m.capsuleAzimuthNodes;
     j["openingPatchesX"] = m.openingPatchesX;
     j["openingPatchesY"] = m.openingPatchesY;
     j["enableBreakup"] = m.enableBreakup;

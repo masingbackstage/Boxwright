@@ -20,8 +20,12 @@ struct Pose {
 Pose computePose(const MicConfig& m, const Vec3& driverCentre, double referencePlaneZ);
 
 struct QuadPoint { Vec3 position; double weight; };
-// 7-point disk quadrature (centre + 6 at radius sqrt(2/3)·a, weights 1/4 and 1/8 — exact for polynomials
-// of degree 3; Abramowitz & Stegun 25.4.61) in the plane perpendicular to the axis. capsuleRadius 0 → 1 point.
+// Diaphragm average (MODEL §10): a product rule on the disk of radius capsuleRadius in the plane perpendicular to the
+// axis. radialNodes Gauss–Legendre nodes in ρ/a, each repeated over azimuthNodes equally spaced azimuths; the weights
+// sum to 1. The rule is exact for every monomial x^i y^j with i + j ≤ min(2·radialNodes − 2, azimuthNodes − 1), so the
+// disk moments of that degree are exact. capsuleRadius ≤ 0 (or NaN) → one point of weight 1 at the centre.
+std::vector<QuadPoint> diaphragmQuadrature(const Pose& pose, double capsuleRadius, int radialNodes, int azimuthNodes);
+// The same rule with the default orders (constants::kCapsuleRadialNodes, kCapsuleAzimuthNodes).
 std::vector<QuadPoint> diaphragmQuadrature(const Pose& pose, double capsuleRadius);
 
 // Capsule transducer response S_cap(f) (MODEL §10): HP2(lowCornerHz, Q=0.707) · peaking resonance at

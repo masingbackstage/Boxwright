@@ -13,6 +13,7 @@
 #include "boxwright/math/types.hpp"
 #include "boxwright/mic/mic.hpp"
 #include "boxwright/physics/air.hpp"
+#include "boxwright/physics/constants.hpp"
 #include "boxwright/radiation/radiation.hpp"
 
 using namespace bw;
@@ -122,13 +123,13 @@ TEST_CASE("Pose: axis is unit length over a grid of configurations", "[mic]") {
 
 // ---------------------------------------------------------------- diaphragm quadrature (MODEL §10) -----
 
-TEST_CASE("Quadrature: 7 points, weights sum to 1, exact disk moments", "[mic]") {
+TEST_CASE("Quadrature: product rule, weights sum to 1, exact disk moments", "[mic]") {
     const double a = 0.009;
     mic::Pose pose;
     pose.position = {0.10, -0.20, 0.05};
     pose.axis = {0.0, 0.0, -1.0};  // untilted: the disk lies in the xy plane
     const auto q = mic::diaphragmQuadrature(pose, a);
-    REQUIRE(q.size() == 7u);
+    REQUIRE(q.size() == static_cast<std::size_t>(constants::kCapsuleRadialNodes * constants::kCapsuleAzimuthNodes));
 
     double w0 = 0.0, wx2 = 0.0, wx2y2 = 0.0, wx3 = 0.0, wx4 = 0.0;
     for (const auto& pt : q) {
@@ -140,7 +141,8 @@ TEST_CASE("Quadrature: 7 points, weights sum to 1, exact disk moments", "[mic]")
         wx3 += pt.weight * x * x * x;
         wx4 += pt.weight * x * x * x * x;
     }
-    REQUIRE_THAT(w0, WithinAbs(1.0, 1e-15));
+    // 192 weights summed in double: the rounding bound is (n−1)·u·Σ|w| ≈ 2e-14 (u = 2^-53), so 1e-15 is below the floor.
+    REQUIRE_THAT(w0, WithinAbs(1.0, 1e-13));
     // Disk averages over radius a: <x^2> = a^2/4, <x^2 y^2> = a^4/24, <x^4> = a^4/8, odd moments vanish.
     REQUIRE_THAT(wx2, WithinRel(a * a / 4.0, 1e-12));
     REQUIRE_THAT(wx2y2, WithinRel(a * a * a * a / 24.0, 1e-12));
@@ -148,7 +150,7 @@ TEST_CASE("Quadrature: 7 points, weights sum to 1, exact disk moments", "[mic]")
     REQUIRE_THAT(wx3, WithinAbs(0.0, 1e-12 * a * a * a));
 }
 
-TEST_CASE("Quadrature: tilted pose has in-plane points, correct radii and 60 degree spacing", "[mic]") {
+TEST_CASE("Quadrature: tilted pose has in-plane points inside the capsule, and the stated moments", "[mic]") {
     const double a = 0.009;
     MicConfig cfg;
     cfg.offsetX = 0.05;
@@ -158,23 +160,14 @@ TEST_CASE("Quadrature: tilted pose has in-plane points, correct radii and 60 deg
     cfg.tiltAzimuthDeg = 40.0;
     const auto pose = mic::computePose(cfg, Vec3{0.1, 0.0, 0.0}, 0.0);
     const auto q = mic::diaphragmQuadrature(pose, a);
-    REQUIRE(q.size() == 7u);
+    REQUIRE(q.size() == static_cast<std::size_t>(constants::kCapsuleRadialNodes * constants::kCapsuleAzimuthNodes));
 
-    const double ringRadius = std::sqrt(2.0 / 3.0) * a;
-    // Centre point: the capsule centre itself, weight 1/4. Ring points: weight 1/8 each, radius sqrt(2/3)·a.
-    REQUIRE((q[0].position - pose.position).norm() < 1e-15);
-    REQUIRE_THAT(q[0].weight, WithinAbs(0.25, 1e-15));
-    for (std::size_t i = 1; i < q.size(); ++i) {
-        const Vec3 d = q[i].position - pose.position;
-        REQUIRE_THAT(q[i].weight, WithinAbs(0.125, 1e-15));
-        REQUIRE_THAT(d.dot(pose.axis), WithinAbs(0.0, 1e-15));  // in the plane perpendicular to the axis
-        REQUIRE_THAT(d.norm(), WithinRel(ringRadius, 1e-12));
-    }
-    // Consecutive ring points are 60 degrees apart, so their dot product is r^2 cos 60 = r^2 / 2.
-    for (std::size_t i = 1; i <= 6; ++i) {
-        const Vec3 di = q[i].position - pose.position;
-        const Vec3 dn = q[1 + (i % 6)].position - pose.position;
-        REQUIRE_THAT(di.dot(dn), WithinRel(0.5 * ringRadius * ringRadius, 1e-10));
+    // Every point lies in the plane perpendicular to the tilted axis, inside the capsule, with a positive weight.
+    for (const auto& pt : q) {
+        const Vec3 d = pt.position - pose.position;
+        REQUIRE_THAT(d.dot(pose.axis), WithinAbs(0.0, 1e-15));
+        REQUIRE(d.norm() <= a * (1.0 + 1e-12));
+        REQUIRE(pt.weight > 0.0);
     }
 
     // Rotation-invariant moments in an in-plane frame chosen by the test, not by the library. Radial moments:
@@ -218,7 +211,7 @@ TEST_CASE("Quadrature: plane-wave average matches the exact disk average for ka 
     pose.position = {0.0, 0.0, 0.0};
     pose.axis = {0.0, 0.0, -1.0};
     const auto quad = mic::diaphragmQuadrature(pose, a);
-    REQUIRE(quad.size() == 7u);
+    REQUIRE(quad.size() == static_cast<std::size_t>(constants::kCapsuleRadialNodes * constants::kCapsuleAzimuthNodes));
 
     double worstDb = 0.0;
     for (double deg : {10.0, 30.0, 45.0, 60.0, 80.0, 90.0}) {

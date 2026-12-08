@@ -264,6 +264,8 @@ std::vector<std::string> validate(const CabinetConfig& c) {
     require(opt.maxCavityModes >= 1, "model.maxCavityModes must be >= 1");
     require(opt.waveguideSections >= 1, "model.waveguideSections must be >= 1");
     require(opt.waveguideMaxModes >= 1, "model.waveguideMaxModes must be >= 1");
+    require(opt.capsuleRadialNodes >= 1, "model.capsuleRadialNodes must be >= 1");
+    require(opt.capsuleAzimuthNodes >= 1, "model.capsuleAzimuthNodes must be >= 1");
     require(opt.openingPatchesX >= 1, "model.openingPatchesX must be >= 1");
     require(opt.openingPatchesY >= 1, "model.openingPatchesY must be >= 1");
 

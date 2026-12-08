@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "boxwright/physics/constants.hpp"
+
 namespace bw {
 
 inline constexpr int kConfigSchemaVersion = 1;
@@ -190,6 +192,10 @@ struct ModelOptions {
     int waveguideDecimation = 4;
     int waveguideSections = 28;       // N_s
     int waveguideMaxModes = 24;       // N_b cap
+    // Diaphragm averaging (MODEL §10): Gauss–Legendre nodes in ρ/a × uniform azimuths over the capsule's disk. Any value
+    // ≥ 1 is accepted; the defaults are the orders of the doubling criterion of MODEL §10.
+    int capsuleRadialNodes = constants::kCapsuleRadialNodes;
+    int capsuleAzimuthNodes = constants::kCapsuleAzimuthNodes;
     int openingPatchesX = 4, openingPatchesY = 4;  // MODEL §5.5 default
     bool enableBreakup = true;
     bool enableCavityModes = true;
