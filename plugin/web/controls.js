@@ -19,7 +19,7 @@ const GESTURE_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
 
 // Shown under the panel switch at all times (PARAMS.md §1): the regeneration cost is the same whether or not the switch is on
 // at the moment the user looks at it, so the note is not tied to the switch's state.
-const PANEL_WARNING = "Panel vibration makes each regeneration about 3 s slower.";
+const PANEL_WARNING = "Panel vibration makes regeneration much slower: about 10 s more on a 1x12 and about 90 s on a 4x12 (48 kHz).";
 
 // The line under a control that carries the validation messages about it.
 function issueLine() {

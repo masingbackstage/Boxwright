@@ -96,7 +96,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     // Version 3 (PARAMS.md §1). The slant angle is the core's [0, 90) degrees; the slider stops at 89.9 because the core rejects 90
     // itself. The core rejects a nonzero angle on any other layout, so the mapper sends it only with the slanted layout.
     addFloat(layout, ParamIndex::slantAngle, "Slant angle", {0.0f, 89.9f}, 0.0f, "deg");
-    // Panels (MODEL §9): off by default, since they add about 3 s to each regeneration (PARAMS.md §1).
+    // Panels (MODEL §9): off by default, since they make each regeneration much slower (about 10 s more on a 1x12, about 90 s on a 4x12) (PARAMS.md §1).
     addBool(layout, ParamIndex::enablePanels, "Panel vibration", false);
     addChoice(layout, ParamIndex::panelMaterial, "Panel material", stringArray(panelMaterialChoiceLabels()), 0);
     addBool(layout, ParamIndex::tolex, "Tolex covering", true);

@@ -123,7 +123,7 @@ export const PARAMS = [
   { id: "slantAngle", type: "float", group: "cabinet", label: "Slant angle", unit: "°", unitGap: "", decimals: 1, min: 0, max: 89.9, def: 0,
     help: "Slanted 4x12 only: the upper half of the front baffle leans back by this angle from mid-height. Other layouts ignore it." },
   { id: "enablePanels", type: "bool", group: "panels", label: "Panel vibration", def: false,
-    help: "Models the cabinet panels as vibrating plates. Makes each regeneration about 3 s slower." },
+    help: "Models the cabinet panels as vibrating plates. Makes regeneration much slower: about 10 s more on a 1x12 and about 90 s on a 4x12 (48 kHz)." },
   { id: "panelMaterial", type: "choice", group: "panels", label: "Panel material", def: 0,
     mockChoices: ["Birch plywood", "Poplar plywood", "Medium-density fibreboard (MDF)", "Pine, solid softwood"],
     help: "Material of the cabinet panels. Used only when panel vibration is on." },
