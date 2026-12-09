@@ -610,6 +610,51 @@ TEST_CASE("plugin: a version 2 snapshot stores the layout on five choices, and i
     CHECK(currentWarnings.empty());
 }
 
+TEST_CASE("plugin: a version 3 snapshot stores the speaker on four choices, and it is read on the five-choice scale",
+          "[plugin][snapshot][migration][v30]") {
+    // Version 3 divided the speaker index by 3 (three built-ins and Custom). Version 4 appended the V30-style speaker after Custom,
+    // so the same index is divided by 4 (PARAMS.md §5). Custom keeps index 3, so a stored Custom (1) reads as Custom (0.75).
+    struct Case {
+        const char* stored;  // what version 3 wrote
+        float expected;      // the version 4 value of the same index
+    };
+    const std::array<Case, 4> cases{{{"0", 0.0f}, {"0.3333333", 0.25f}, {"0.6666667", 0.5f}, {"1", 0.75f}}};
+    const std::size_t speakerK = snapshotIndex(ParamIndex::speaker);
+    REQUIRE(speakerK < kSnapshotParamCount);
+    for (const Case& c : cases) {
+        Snapshot stored;
+        stored.values = distinctValues();
+        SnapshotBank bank;
+        bank.slots[slotIndex(SnapshotSlot::A)] = stored;
+        juce::ValueTree node = writeExtraTree(ExtraState{}, bank);
+        juce::ValueTree speaker = paramNode(snapshotNode(node, "A"), "speaker");
+        REQUIRE(speaker.isValid());
+        speaker.setProperty("value", c.stored, nullptr);
+        node.setProperty("stateVersion", 3, nullptr);
+
+        std::vector<std::string> warnings;
+        const SnapshotBank read = readSnapshotBank(node, SnapshotValues{}, warnings);
+        REQUIRE(read.slots[slotIndex(SnapshotSlot::A)].has_value());
+        CHECK(read.slots[slotIndex(SnapshotSlot::A)]->values[speakerK] == Catch::Approx(c.expected));
+        CHECK(warnings.empty());
+    }
+
+    // A version 4 value is already on the five-choice scale, so 0.75 (Custom) and 1 (the V30-style speaker) are not converted.
+    for (const float stored : {0.75f, 1.0f}) {
+        Snapshot current;
+        current.values = distinctValues();
+        current.values[speakerK] = stored;
+        SnapshotBank currentBank;
+        currentBank.slots[slotIndex(SnapshotSlot::A)] = current;
+        const juce::ValueTree currentNode = writeExtraTree(ExtraState{}, currentBank);
+        std::vector<std::string> currentWarnings;
+        const SnapshotBank currentRead = readSnapshotBank(currentNode, SnapshotValues{}, currentWarnings);
+        REQUIRE(currentRead.slots[slotIndex(SnapshotSlot::A)].has_value());
+        CHECK(currentRead.slots[slotIndex(SnapshotSlot::A)]->values[speakerK] == Catch::Approx(stored));
+        CHECK(currentWarnings.empty());
+    }
+}
+
 TEST_CASE("plugin: a version 2 snapshot recalls the layout it stored", "[plugin][snapshot][migration]") {
     // 4x12 is index 2. Version 2 wrote it as 0.5, which reads as 0.4 on the six-choice scale and recalls as index 2. Without the
     // conversion, 0.5 would recall as index 3 (4x12 oversized).

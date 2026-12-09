@@ -108,6 +108,10 @@ test("choice lists match section 1; host-supplied lists are checked by shape, an
       if (row.range.endsWith('then "Custom"')) {
         assert.equal(spec.mockChoices[spec.mockChoices.length - 1], "Custom", `${row.id}: last choice`);
       }
+      // The speaker has Custom at index 3 and a built-in appended after it (PARAMS.md §1), so Custom is not last.
+      if (row.range.includes('"Custom" at index 3')) {
+        assert.equal(spec.mockChoices[3], "Custom", `${row.id}: Custom at index 3`);
+      }
       continue;
     }
     if (row.id === "panelMaterial") {
@@ -202,10 +206,11 @@ test("speaker and mic choices are the host's names, read from the preset files",
     speakerNames.set(speaker.id, speaker.name);
   }
   const speaker = specOf("speaker");
+  const fittedName = JSON.parse(read("../../../presets/speakers/v30-style-fitted.json")).name;
   assert.deepEqual(
     speaker.mockChoices,
-    [speakerNames.get("generic-12-ceramic"), speakerNames.get("generic-12-alnico"), speakerNames.get("generic-12-highpower"), "Custom"],
-    "speaker choices, in builtinSpeakers() order, then Custom",
+    [speakerNames.get("generic-12-ceramic"), speakerNames.get("generic-12-alnico"), speakerNames.get("generic-12-highpower"), "Custom", fittedName],
+    "speaker choices: the built-ins, Custom at index 3, then the built-ins appended after it",
   );
 });
 

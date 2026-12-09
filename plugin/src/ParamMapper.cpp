@@ -125,13 +125,20 @@ int wiringIndexOf(bw::WiringKind kind) noexcept {
     }
 }
 
-// The index of a speaker among the built-ins, or the Custom index when it is not one of them (PARAMS.md §1).
+// The choice index of the built-in at `builtin` (PARAMS.md §1). The first kCustomSpeakerChoice built-ins keep their index, and the
+// ones after them come after Custom.
+int speakerChoiceOfBuiltin(int builtin) { return builtin < kCustomSpeakerChoice ? builtin : builtin + 1; }
+
+// The built-in at a choice index other than Custom. The caller checks for Custom first.
+int builtinOfSpeakerChoice(int choice) { return choice < kCustomSpeakerChoice ? choice : choice - 1; }
+
+// The choice index of a speaker among the built-ins, or the Custom index when it is not one of them (PARAMS.md §1).
 int speakerIndexOf(const bw::SpeakerPreset& speaker) {
     const std::vector<bw::SpeakerPreset> speakers = bw::presets::builtinSpeakers();
     for (std::size_t i = 0; i < speakers.size(); ++i) {
-        if (speakers[i].id == speaker.id) return static_cast<int>(i);
+        if (speakers[i].id == speaker.id) return speakerChoiceOfBuiltin(static_cast<int>(i));
     }
-    return static_cast<int>(speakers.size());
+    return kCustomSpeakerChoice;
 }
 
 // The index of a panel material among the core's, or 0 (birch plywood, the default) for an ID the core does not hold.
@@ -301,13 +308,13 @@ MappedConfig mapToConfig(const ParamValues& p, const ParsedExtra& extra) {
     c.mounting.edgeProfile = edgeFromIndex(p.edgeProfile);
     c.mounting.edgeSize = p.edgeSizeMm * kMetresPerMm;
 
-    // Speaker: the built-ins in presets order, then Custom (PARAMS.md §1). Custom without a stored preset is the default
-    // speaker. A stored preset that fails to parse blocks generation while Custom is selected.
+    // Speaker: the built-ins in presets order, with Custom at kCustomSpeakerChoice (PARAMS.md §1). Custom without a stored preset
+    // is the default speaker. A stored preset that fails to parse blocks generation while Custom is selected.
     const std::vector<bw::SpeakerPreset> speakers = bw::presets::builtinSpeakers();
-    const int customIndex = static_cast<int>(speakers.size());
-    const int speakerChoice = clampIndex(p.speaker, 0, customIndex);
-    if (speakerChoice < customIndex) {
-        c.speaker = speakers[static_cast<std::size_t>(speakerChoice)];
+    // The built-ins and Custom, so the largest index is the number of built-ins.
+    const int speakerChoice = clampIndex(p.speaker, 0, static_cast<int>(speakers.size()));
+    if (speakerChoice != kCustomSpeakerChoice) {
+        c.speaker = speakers[static_cast<std::size_t>(builtinOfSpeakerChoice(speakerChoice))];
     } else {
         c.speaker = extra.hasCustomSpeaker ? extra.customSpeaker : speakers.front();
         appendAll(out.errors, extra.customSpeakerErrors);
@@ -381,9 +388,13 @@ float gainDbToLinear(float db) noexcept {
 }
 
 std::vector<std::string> speakerChoiceLabels() {
+    const std::vector<bw::SpeakerPreset> speakers = bw::presets::builtinSpeakers();
     std::vector<std::string> labels;
-    for (const auto& speaker : bw::presets::builtinSpeakers()) labels.push_back(speaker.name);
-    labels.emplace_back("Custom");
+    for (int choice = 0; choice <= static_cast<int>(speakers.size()); ++choice) {
+        labels.push_back(choice == kCustomSpeakerChoice
+                             ? std::string("Custom")
+                             : speakers[static_cast<std::size_t>(builtinOfSpeakerChoice(choice))].name);
+    }
     return labels;
 }
 

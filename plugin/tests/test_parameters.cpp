@@ -190,10 +190,45 @@ TEST_CASE("plugin: a stored custom speaker that fails to parse blocks only the C
     ParsedExtra extra;
     extra.customSpeakerErrors = {"customSpeakerJson: bad"};
     ParamValues values;
-    values.speaker = static_cast<int>(speakerChoiceLabels().size()) - 1;  // the last choice is Custom
+    values.speaker = kCustomSpeakerChoice;
     REQUIRE_FALSE(makeRenderRequest(values, extra, 48000.0).valid());
     values.speaker = 0;
     REQUIRE(makeRenderRequest(values, extra, 48000.0).valid());
+}
+
+TEST_CASE("plugin: the speaker choices are the built-ins with Custom at index 3 and the V30-style speaker at index 4",
+          "[plugin][parameters][v30]") {
+    const std::vector<bw::SpeakerPreset> speakers = bw::presets::builtinSpeakers();
+    REQUIRE(speakers.size() == 4);
+    REQUIRE(kCustomSpeakerChoice == 3);
+    CHECK(speakers[3].id == "v30-style-fitted");
+    const std::vector<std::string> labels = speakerChoiceLabels();
+    REQUIRE(labels.size() == speakers.size() + 1);
+    CHECK(labels[0] == speakers[0].name);
+    CHECK(labels[1] == speakers[1].name);
+    CHECK(labels[2] == speakers[2].name);
+    CHECK(labels[3] == "Custom");
+    CHECK(labels[4] == speakers[3].name);
+}
+
+TEST_CASE("plugin: each speaker choice maps to its preset, and each built-in survives the round trip",
+          "[plugin][parameters][v30]") {
+    const ParsedExtra none;  // no stored custom speaker: Custom then means the default speaker
+    const std::vector<bw::SpeakerPreset> speakers = bw::presets::builtinSpeakers();
+    for (std::size_t i = 0; i < speakers.size(); ++i) {
+        bw::CabinetConfig config = bw::presets::defaultConfig();
+        config.speaker = speakers[i];
+        const ParamValues values = paramValuesFromConfig(config);
+        // The built-ins before Custom keep their index; the ones after it are one index higher.
+        const int expectedChoice = i < static_cast<std::size_t>(kCustomSpeakerChoice) ? static_cast<int>(i)
+                                                                                    : static_cast<int>(i) + 1;
+        INFO(speakers[i].id);
+        CHECK(values.speaker == expectedChoice);
+        CHECK(makeRenderRequest(values, none, 48000.0).config.speaker.id == speakers[i].id);
+    }
+    ParamValues custom;
+    custom.speaker = kCustomSpeakerChoice;
+    CHECK(makeRenderRequest(custom, none, 48000.0).config.speaker.id == speakers.front().id);
 }
 
 TEST_CASE("plugin: readParamValues converts the raw atomics to UI units", "[plugin][parameters]") {
