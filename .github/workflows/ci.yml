@@ -2,7 +2,9 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'packaging/release-notes/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'packaging/release-notes/**', 'LICENSE']
   workflow_dispatch:
 
 concurrency:
