@@ -18,7 +18,9 @@ struct CabinetPreset {
     CabinetConfig config;
 };
 
-std::vector<SpeakerPreset> builtinSpeakers();  // generic-12-ceramic, generic-12-alnico, generic-12-highpower
+// generic-12-ceramic, generic-12-alnico, generic-12-highpower, then v30-style-fitted (MODEL §3.5), which is appended last so
+// that the indices of the first three do not change.
+std::vector<SpeakerPreset> builtinSpeakers();
 // dynamic-cardioid-generic, ribbon-fig8-generic, sdc-generic (MODEL §10), then large-diaphragm-condenser-generic and
 // dynamic-421-style-generic. The last two are appended, so the indices of the first three do not change.
 std::vector<MicModel> builtinMics();

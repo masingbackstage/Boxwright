@@ -54,7 +54,7 @@ TEST_CASE("plugin: an invalid request is reported and never generated", "[plugin
     worker.prepareChannels(ChannelLayout{});
 
     ParamValues values;
-    values.speaker = static_cast<int>(speakerChoiceLabels().size()) - 1;  // Custom, with a broken stored preset
+    values.speaker = kCustomSpeakerChoice;  // Custom, with a broken stored preset
     ParsedExtra extra;
     extra.customSpeakerErrors = {"customSpeakerJson: bad"};
     const RenderRequest bad = makeRenderRequest(values, extra, 48000.0);

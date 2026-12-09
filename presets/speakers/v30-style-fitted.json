@@ -1,0 +1,60 @@
+{
+  "Bl": 13.3,
+  "Cms": 0.00015800574447148193,
+  "Ki": 0.0,
+  "Kr": 0.0,
+  "L2": 0.0008127773212818407,
+  "Le": 0.000342506162695152,
+  "Mms": 0.0285,
+  "R2": 13.448315529991785,
+  "Re": 7.3,
+  "Rms": 2.0,
+  "Sd": 0.0531,
+  "Xi": 0.0,
+  "Xr": 0.0,
+  "breakupModel": "shell-fe",
+  "cone": {
+    "density": 217.2560411350094,
+    "lossFactor": 0.029120843960397935,
+    "poisson": 0.3,
+    "thickness": 0.0007478358356533115,
+    "youngsModulus": 2707266323.658911
+  },
+  "datasheetFs": 75.0,
+  "dustCap": {
+    "density": 600.0,
+    "lossFactor": 0.005000000000000002,
+    "poisson": 0.3,
+    "thickness": 0.0003,
+    "youngsModulus": 10381221940.147717
+  },
+  "generic": false,
+  "geometry": {
+    "depth": 0.058,
+    "displacementVolume": 0.0015,
+    "dustCapHeight": 0.012,
+    "dustCapRadius": 0.038,
+    "flare": 6.938893903907228e-18,
+    "frameOpeningRadius": 0.135,
+    "gasketThickness": 0.006,
+    "neckRadius": 0.0222,
+    "outerRadius": 0.123,
+    "surroundHeight": 0.005,
+    "surroundWidth": 0.01
+  },
+  "id": "v30-style-fitted",
+  "modalTable": [],
+  "name": "V30-style 12\" ceramic (fitted to Celestion published response)",
+  "nominalImpedance": 8.0,
+  "provenance": "Celestion Vintage 30 8 ohm response chart T3903 (visual digitization, see presets/speakers/data/README.md), breakup fit 2026-12-09",
+  "surround": {
+    "density": 700.0,
+    "lossFactor": 0.5,
+    "poisson": 0.4,
+    "thickness": 0.0003,
+    "youngsModulus": 220040168.57615748
+  },
+  "surroundStiffnessFraction": 0.6040937269486372,
+  "voiceCoilMass": -1.0,
+  "voiceCoilModel": "lr2"
+}

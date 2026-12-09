@@ -93,7 +93,12 @@ RenderRequest makeRenderRequest(const ParamValues& values, const ParsedExtra& ex
 bw::Layout layoutFromIndex(int index) noexcept;
 float gainDbToLinear(float db) noexcept;
 
-// Choice labels in index order. Speakers: the built-in presets, then "Custom". Panel materials: the core's panelMaterials() order.
+// The Custom speaker choice (PARAMS.md §1). The first kCustomSpeakerChoice built-in presets keep their index, Custom is at this
+// index, and any later built-in follows it. So a stored Custom choice still names Custom when a built-in is appended.
+inline constexpr int kCustomSpeakerChoice = 3;
+
+// Choice labels in index order. Speakers: the built-in presets with "Custom" at kCustomSpeakerChoice. Panel materials: the core's
+// panelMaterials() order.
 std::vector<std::string> speakerChoiceLabels();
 std::vector<std::string> micChoiceLabels();
 std::vector<std::string> panelMaterialChoiceLabels();

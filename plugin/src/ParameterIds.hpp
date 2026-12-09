@@ -7,9 +7,10 @@
 namespace bw::plugin {
 
 // PARAMS.md §2. Version 2 adds the A/B snapshots (§5); versions 0 and 1 load with both slots empty. Version 3 adds the slanted
-// layout, the panel parameters and the program index. A state or snapshot from version 2 or before has none of the version 3
-// parameters, and they load at their defaults (addedInStateVersion).
-inline constexpr int kStateVersion = 3;
+// layout, the panel parameters and the program index. Version 4 appends the V30-style speaker to the speaker choice, after Custom
+// (PARAMS.md §1, §5). A state or snapshot from version 2 or before has none of the version 3 parameters, and they load at their
+// defaults (addedInStateVersion).
+inline constexpr int kStateVersion = 4;
 
 #define BW_PLUGIN_PARAMETERS(X)                       \
     X(layout, "layout")                               \

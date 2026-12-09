@@ -32,7 +32,8 @@ export const GROUPS = [
 //   def       default in UI units (float), index (choice), boolean (bool)
 //   help      tooltip text
 //
-// `mockChoices` are the host's own names (presets::builtinSpeakers / builtinMics, then "Custom"), in the host's order.
+// `mockChoices` are the host's own names (presets::builtinSpeakers / builtinMics, with the speaker "Custom" at index 3 and the
+// V30-style speaker appended after it, PARAMS.md §1), in the host's order.
 // Appending a mic keeps saved state, but it changes what a stored normalised value selects (PARAMS.md §1).
 export const PARAMS = [
   // ---- Cabinet ------------------------------------------------------------------------------
@@ -73,6 +74,7 @@ export const PARAMS = [
       "Generic 12\" alnico guitar speaker",
       "Generic 12\" high-power guitar speaker",
       "Custom",
+      "V30-style 12\" ceramic (fitted to Celestion published response)",
     ],
     help: "Speaker preset. Built-in presets are generic / approximated unless a cited source is attached." },
   { id: "wiring", type: "choice", group: "speaker", label: "Wiring", choices: ["Auto", "Parallel", "Series", "Series-parallel"], def: 0 },

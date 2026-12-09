@@ -1,0 +1,47 @@
+# Celestion Vintage 30, 8 ohm response, digitized from Celestion chart T3903 (visual reading of the printed curve).
+# Chart: https://celestion.com/wp-content/uploads/2019/09/T3903-Vintage-30-copy.jpg (linked from https://celestion.com/product/vintage-30/)
+# Quantity: sound pressure level in dB SPL, one value per frequency read on the chart's log axis.
+# Uncertainty (reader's estimate, per point): +/-1.5 dB below 5 kHz, +/-3 dB above 5 kHz.
+# Level and distance are NOT printed on the chart. ASSUMED: 2.83 V drive (1 W into the 8 ohm nominal load), 1 m on axis.
+# The fit (cabgen fit-breakup --baffle iec --distance 1 --volts 2.83) uses these assumed conditions. See README.md in this folder.
+# Magnitude only: no phase, no impedance, no harmonic or off-axis data.
+frequency_Hz,level_dB_SPL
+20,77
+25,81
+30,82
+40,85
+50,88
+60,91
+80,93
+100,95
+150,97
+200,98
+250,99
+300,98
+400,98
+500,100
+600,100.5
+800,100
+1000,101
+1250,98
+1500,101
+1700,101
+2000,104
+2300,106
+2600,102.5
+3000,105.5
+3500,104.5
+4000,103
+4500,101
+5000,95
+5500,89
+6000,86
+7000,81
+8000,78
+9500,80.5
+11000,73
+12500,75.5
+14000,75
+17000,79.5
+18500,73
+20000,75

@@ -211,6 +211,18 @@ float layoutValueFromVersion2(float value) {
     return static_cast<float>(index) / static_cast<float>(kLayoutChoicesVersion3 - 1);
 }
 
+// The speaker has four choices in version 3 (three built-ins and Custom) and five from version 4, which appended the V30-style
+// speaker after Custom (PARAMS.md §1, §5). Custom keeps its index, so only the scale changes.
+constexpr int kSpeakerChoicesVersion3 = 4;
+constexpr int kSpeakerChoicesVersion4 = 5;
+constexpr int kSpeakerChoiceVersion = 4;  // the first version whose speaker choice has the appended V30-style entry
+
+// A speaker value stored before kSpeakerChoiceVersion, re-expressed on the current scale. The index is recovered by rounding.
+float speakerValueFromVersion3(float value) {
+    const long index = std::lround(static_cast<double>(value) * (kSpeakerChoicesVersion3 - 1));
+    return static_cast<float>(index) / static_cast<float>(kSpeakerChoicesVersion4 - 1);
+}
+
 // One Snapshot node (PARAMS.md §5). Each part loads as far as it is valid, and each part that is not adds a warning. `stateVersion`
 // is the version of the state holding the bank: a parameter that version predates is expected to be missing, so it is not reported.
 Snapshot readSnapshot(const juce::ValueTree& node, const SnapshotValues& defaults, int stateVersion, const std::string& where,
@@ -249,6 +261,10 @@ Snapshot readSnapshot(const juce::ValueTree& node, const SnapshotValues& default
         // A layout value stored before the slanted choice is on five choices, so it is moved to the six-choice scale (PARAMS.md §5).
         if (stateVersion < kLayoutChoiceVersion && kSnapshotParams[*k] == ParamIndex::layout) {
             value = layoutValueFromVersion2(value);
+        }
+        // A speaker value stored before the V30-style speaker was appended is on four choices, so it is moved to the five-choice scale.
+        if (stateVersion < kSpeakerChoiceVersion && kSnapshotParams[*k] == ParamIndex::speaker) {
+            value = speakerValueFromVersion3(value);
         }
         snapshot.values[*k] = value;
     }

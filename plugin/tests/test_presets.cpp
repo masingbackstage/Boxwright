@@ -371,8 +371,8 @@ TEST_CASE("plugin: a preset load resets the environment and keeps the custom spe
     CHECK(h.processor.currentRequest().config.environment.temperatureC ==
           Catch::Approx(bw::presets::defaultConfig().environment.temperatureC));
 
-    // The custom speaker is still there: the Custom choice, the last one, reaches it after the load.
-    const float customChoice = static_cast<float>(speakerChoiceLabels().size() - 1);
+    // The custom speaker is still there: the Custom choice reaches it after the load.
+    const float customChoice = static_cast<float>(kCustomSpeakerChoice);
     setParameter(h.processor, "speaker", customChoice);
     CHECK(h.processor.currentRequest().config.speaker.id == "custom-test-speaker");
 }

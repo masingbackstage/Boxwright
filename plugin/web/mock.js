@@ -395,6 +395,15 @@ export function createMockBackend() {
     return errors;
   }
 
+  // Provenance by speaker choice index (PARAMS.md §1): the three built-ins, Custom at index 3, then the V30-style speaker.
+  const SPEAKER_PROVENANCE = [
+    "generic / approximated",
+    "generic / approximated",
+    "generic / approximated",
+    "custom (unverified)",
+    "fitted to Celestion chart T3903 (visual digitization)",
+  ];
+
   function statusPayload(state) {
     const errors = validationErrors();
     const speakers = choicesOf(PARAM_BY_ID.get("speaker"));
@@ -405,7 +414,7 @@ export function createMockBackend() {
       state: state ?? (errors.length ? "invalid" : "idle"),
       errors,
       speakerName: speakers[speakerIdx],
-      speakerProvenance: speakerIdx === speakers.length - 1 ? "custom (unverified)" : "generic / approximated",
+      speakerProvenance: SPEAKER_PROVENANCE[speakerIdx],
       micName: mics[micIdx],
       generic: true,
     };
