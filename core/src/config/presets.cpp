@@ -1,8 +1,9 @@
-// Built-in presets. Every value here is generic and approximated: none is a measurement of a named product, and each
-// speaker carries the provenance "generic / approximated" (presets.hpp). The alnico and high-power presets set their
-// compliance Cms from a chosen free-air resonance fs and moving mass Mms (MODEL §2.1), so their fs is exact by
-// construction. The other values are set by hand; the tests check the resulting Qts. The cabinet sizes are the external
-// sizes of listed products; their sources are in presets/cabinets/README.md.
+// Built-in presets. The generic speakers, mics and cabinets are generic and approximated: none is a measurement of a named
+// product, and each speaker carries the provenance "generic / approximated" (presets.hpp). The alnico and high-power presets
+// set their compliance Cms from a chosen free-air resonance fs and moving mass Mms (MODEL §2.1), so their fs is exact by
+// construction. The other values are set by hand; the tests check the resulting Qts. The V30-style speaker is the exception:
+// its breakup values are fitted to a cited chart (MODEL §3.5), so its provenance is that chart (see v30StyleFittedSpeaker).
+// The cabinet sizes are the external sizes of listed products; their sources are in presets/cabinets/README.md.
 #include "boxwright/config/presets.hpp"
 
 #include <numbers>
@@ -64,6 +65,47 @@ SpeakerPreset highPowerSpeaker() {
     s.cone.thickness = 0.5e-3;
     s.cone.youngsModulus = 3.0e9;
     s.cone.lossFactor = 0.045;
+    return s;
+}
+
+// The V30-style speaker (MODEL §3.5): the breakup fit of `cabgen fit-breakup` to Celestion's published 8 ohm on-axis chart T3903,
+// 200 Hz to 10 kHz, with 1 m and 2.83 V assumed (presets/speakers/data/README.md). Its provenance is that chart, so it is not
+// "generic / approximated". Only the cone, dust-cap and surround material values, the flare and the surround stiffness split
+// (surroundStiffnessFraction) are fitted. Fs 75 Hz is printed by Celestion; Re 7.3 ohm is printed without its pairing to the 8 ohm
+// rating, which is an assumption. Le, L2 and R2 are a fit to the G12H impedance curve of Celestion's test-bench article (Re 12.17
+// ohm), scaled by 7.3 / 12.17, which is also an assumption. Bl, Mms, Rms and Sd are the generic values. None of these is sourced for
+// the V30. The fit sees magnitude only, so each fitted value is an effective value (MODEL §15 item 9), not a physical measurement,
+// and several sit at or next to a search bound (constants.hpp, kFit*).
+SpeakerPreset v30StyleFittedSpeaker() {
+    SpeakerPreset s;
+    s.id = "v30-style-fitted";
+    s.name = "V30-style 12\" ceramic (fitted to Celestion published response)";
+    s.provenance = "Celestion Vintage 30 8 ohm response chart T3903 (visual digitization, see presets/speakers/data/README.md), "
+                   "breakup fit 2026-12-09";
+    s.generic = false;
+    s.datasheetFs = 75.0;          // Fs printed for the V30 (Celestion product page)
+    s.Re = 7.3;                    // ohm, DC resistance printed beside the 8 ohm rating (the pairing is assumed, see above)
+    s.Le = 0.000342506162695152;   // H: 0.571 mH from the G12H fit (Re 12.17 ohm), × 7.3 / 12.17
+    s.L2 = 0.0008127773212818407;  // H: 1.355 mH × 7.3 / 12.17
+    s.R2 = 13.448315529991785;     // Ω: 22.42 Ω × 7.3 / 12.17
+    s.Mms = 0.0285;                // kg, the generic moving mass
+    s.Cms = complianceFromResonance(75.0, s.Mms);  // fs = 75 Hz (MODEL §2.1)
+    // Fitted values: `cabgen fit-breakup` with its defaults (3 starts, 40 iterations). Start 3 won (RMS 1.383 dB; starts 1 and 2
+    // gave 1.461 and 1.452 dB). All three starts ran the full 40 iterations and were still improving slightly (start 3: 1.385,
+    // 1.384, 1.383 dB over its last three), so these values are not a converged minimum. The typical paper cone is E ≈ 1.5–4 GPa,
+    // ρ ≈ 400–700 kg/m³, t ≈ 0.3–0.5 mm and η ≈ 0.03–0.08 (MODEL §3.2). Against that, E is inside the range, ρ is below it
+    // (217 kg/m³), t is above it (0.75 mm) and η is just below it (0.029). The dust cap fits stiff (10.4 GPa, near the 12 GPa
+    // bound) with its loss at the 0.005 bound.
+    s.cone.youngsModulus = 2707266323.658911;
+    s.cone.density = 217.2560411350094;
+    s.cone.thickness = 0.0007478358356533115;
+    s.cone.lossFactor = 0.029120843960397935;
+    s.dustCap.youngsModulus = 10381221940.147717;  // near the upper bound 12 GPa (kFitDustCapYoungsMaxPa)
+    s.dustCap.lossFactor = 0.005000000000000002;    // at the lower bound 0.005 (kFitConeLossMin)
+    s.surround.youngsModulus = 220040168.57615748;  // inside 10 MPa – 2 GPa (kFitSurroundYoungsMinPa / MaxPa)
+    s.surround.lossFactor = 0.5;                    // at the upper bound 0.5 (kFitSurroundLossMax)
+    s.geometry.flare = 6.938893903907228e-18;       // at the lower bound 0 (kFitFlareMin), up to rounding
+    s.surroundStiffnessFraction = 0.6040937269486372;  // k_su / (k_sp + k_su), inside 0.05 – 0.95 (MODEL §3.1)
     return s;
 }
 
@@ -180,7 +222,7 @@ CabinetPreset makeCabinet(std::string id, std::string name, std::string provenan
 } // namespace
 
 std::vector<SpeakerPreset> builtinSpeakers() {
-    return {ceramicSpeaker(), alnicoSpeaker(), highPowerSpeaker()};
+    return {ceramicSpeaker(), alnicoSpeaker(), highPowerSpeaker(), v30StyleFittedSpeaker()};
 }
 
 std::vector<MicModel> builtinMics() {

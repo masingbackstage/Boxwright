@@ -61,13 +61,15 @@ std::string readPresetText(const fs::path& file) {
 
 } // namespace
 
-TEST_CASE("built-in speakers are the three generic 12-inch presets", "[config][presets]") {
+TEST_CASE("built-in speakers are the three generic 12-inch presets and the fitted V30-style one", "[config][presets]") {
     const std::vector<SpeakerPreset> speakers = presets::builtinSpeakers();
-    REQUIRE(speakers.size() == std::size_t{3});
+    REQUIRE(speakers.size() == std::size_t{4});
     CHECK(speakers[0].id == "generic-12-ceramic");
     CHECK(speakers[1].id == "generic-12-alnico");
     CHECK(speakers[2].id == "generic-12-highpower");
-    for (const SpeakerPreset& s : speakers) {
+    CHECK(speakers[3].id == "v30-style-fitted");  // appended last: the indices of the first three do not change
+    for (std::size_t i = 0; i < 3; ++i) {
+        const SpeakerPreset& s = speakers[i];
         INFO(s.id);
         CHECK(s.provenance == "generic / approximated");
         CHECK(s.generic);
@@ -116,6 +118,7 @@ TEST_CASE("compliance follows from the quoted resonance", "[config][presets]") {
     CHECK_THAT(resonanceHz(speakers[0]), WithinRel(80.0, 0.01));   // default: fs ≈ 80 Hz
     CHECK_THAT(resonanceHz(speakers[1]), WithinRel(95.0, 1e-9));
     CHECK_THAT(resonanceHz(speakers[2]), WithinRel(70.0, 1e-9));
+    CHECK_THAT(resonanceHz(speakers[3]), WithinRel(75.0, 1e-9));   // V30-style: fs 75 Hz as printed by Celestion
 }
 
 TEST_CASE("preset Qts values are underdamped and positive", "[config][presets]") {
