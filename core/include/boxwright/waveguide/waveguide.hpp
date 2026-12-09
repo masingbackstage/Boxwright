@@ -110,6 +110,15 @@ public:
     InteriorAnchors interiorMicAnchors(const std::vector<Vec3>& pointsLocal, const std::vector<double>& weights,
                                        const Vec3& axisLocal, double alpha) const;
     void interiorMicOperator(const InteriorAnchors& anchors, std::vector<cplx>& op) const;
+    // Axis-normal capsule disc inside one stair-case section (MODEL §10): true when the capsule axis is parallel to the
+    // waveguide axis, the disc of radius `radius` about `centreLocal` lies in the section that holds its centre, no part of it
+    // crosses a section wall, and the centre is not on a face shared by two sections. Only then does interiorDiscAnchors apply;
+    // otherwise the quadrature path stays.
+    bool discClosedFormApplies(const Vec3& centreLocal, double radius, const Vec3& axisLocal) const;
+    // The anchors of interiorMicAnchors for that disc in closed form (Graf addition theorem, MODEL §10): one solve per
+    // anchor at the centre, with the disc factor of every duct mode applied inside the modal sums. Throws
+    // std::invalid_argument when the disc does not qualify (discClosedFormApplies is false).
+    InteriorAnchors interiorDiscAnchors(const Vec3& centreLocal, double radius, const Vec3& axisLocal, double alpha) const;
     // ψ_m(r) for the radiation module (r in m, 0..apertureRadius).
     std::vector<std::function<double(double)>> apertureProfiles() const;
 

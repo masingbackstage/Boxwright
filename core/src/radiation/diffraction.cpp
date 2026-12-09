@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include "boxwright/math/fft.hpp"
@@ -65,17 +67,45 @@ double besselI0(double x) {
     return sum;
 }
 
-// Band-limited fractional-delay kernel tap at offset u = j − frac (internal-rate samples): sinc(u)·Kaiser(u). The
-// window half-width is kHalfTaps + 1 so the outermost tap (|u| ≤ kHalfTaps + ½) lies inside it. Since
-// sin(π(j − frac)) = −(−1)^j sin(π frac), the caller passes sPi = sin(π frac) once per impulse.
-double kernelTap(int j, double u, double sPi, double i0Beta) {
+// Taps of the band-limited fractional-delay kernel of one impulse, j = −(kHalfTaps + 1) … kHalfTaps + 1 (internal-rate
+// samples): tap_j = sinc(u)·Kaiser(u)/I0(β) at u = j − frac. The window half-width is kHalfTaps + 1 so the outermost tap
+// (|u| ≤ kHalfTaps + ½) lies inside it. Since sin(π(j − frac)) = −(−1)^j sin(π frac), the caller passes sPi = sin(π frac).
+// The Kaiser I0 series of all taps runs in lock step over a fixed number of terms (no data-dependent exits, so the loops
+// vectorise). This returns the same doubles as the early-exit besselI0 for every tap: for arguments x ≤ kKaiserBeta the
+// early-exit series has stopped by about the 22nd term, and every later term is below 1e-17 of the sum, under half an ulp,
+// so adding them changes nothing. A tap with arg ≤ 0 lies outside the window and is exactly zero.
+constexpr int kSeriesTerms = 24;
+constexpr int kTapCount = 2 * (kHalfTaps + 1) + 1;
+
+void kernelTaps(double frac, double sPi, double i0Beta, double (&out)[kTapCount]) {
     constexpr double kWindowHalf = kHalfTaps + 1.0;
-    const double x = u / kWindowHalf;
-    const double arg = 1.0 - x * x;
-    if (arg <= 0.0) return 0.0;
-    double sinc = 1.0;
-    if (std::abs(u) >= 1e-12) sinc = (((j & 1) == 0) ? -sPi : sPi) / (kPi * u);
-    return sinc * besselI0(kKaiserBeta * std::sqrt(arg)) / i0Beta;
+    double q[kTapCount], sum[kTapCount], term[kTapCount], sinc[kTapCount];
+    for (int t = 0; t < kTapCount; ++t) {
+        const int j = t - (kHalfTaps + 1);
+        const double u = static_cast<double>(j) - frac;
+        const double x = u / kWindowHalf;
+        const double arg = 1.0 - x * x;
+        const double xi = kKaiserBeta * std::sqrt(arg > 0.0 ? arg : 0.0);  // the series argument of besselI0
+        q[t] = 0.25 * xi * xi;
+        sum[t] = 1.0;
+        term[t] = 1.0;
+        sinc[t] = 1.0;
+        if (std::abs(u) >= 1e-12) sinc[t] = (((j & 1) == 0) ? -sPi : sPi) / (kPi * u);
+    }
+    for (int k = 1; k <= kSeriesTerms; ++k) {
+        const double inv = kInvSquare.v[k];
+        for (int t = 0; t < kTapCount; ++t) {
+            term[t] *= q[t] * inv;
+            sum[t] += term[t];
+        }
+    }
+    for (int t = 0; t < kTapCount; ++t) {
+        const int j = t - (kHalfTaps + 1);
+        const double u = static_cast<double>(j) - frac;
+        const double x = u / kWindowHalf;
+        const double arg = 1.0 - x * x;
+        out[t] = arg > 0.0 ? sinc[t] * sum[t] / i0Beta : 0.0;
+    }
 }
 
 int cellCount(double length, double step) {
@@ -84,10 +114,10 @@ int cellCount(double length, double step) {
 
 // Automatic step λ_min/4 at fs/2 (= c/(2·fs)), floored at 2 mm. An explicit maxEdgeStep > 0 is used as given.
 // Nyquist-in-z argument: the edge-point phase e^{−jk(m+l)} changes by at most 2k·Δz per step, so Δz = λ/4 at
-// fs/2 keeps the uniform sum free of images inside the grid band (MODEL §8.4).
-double edgeStep(const FrequencyGrid& grid, const Air& air, const DiffractionOptions& opt) {
+// fs/2 keeps the uniform sum free of images inside the grid band (MODEL §8.4). It depends on the sample rate only.
+double edgeStep(double sampleRate, const Air& air, const DiffractionOptions& opt) {
     if (opt.maxEdgeStep > 0.0) return opt.maxEdgeStep;
-    const double lambdaMin = air.c / (0.5 * grid.sampleRate);
+    const double lambdaMin = air.c / (0.5 * sampleRate);
     return std::max(0.25 * lambdaMin, kMinAutoEdgeStep);
 }
 
@@ -213,67 +243,33 @@ double betaAt(double nu, const AngleTerms& t, double m, double l, double dS, dou
     return beta;
 }
 
-// ---------------------------------------------------------------- delay accumulator ---------------------
-// Three histograms sharing one set of kernel taps per impulse:
-//   P: weights w        → pressure transfer  Σ w e^{−jωτ}
-//   A: weights −w·(m̂·l̂)  → gradient, leading term
-//   B: weights −w·(m̂·l̂)/l → gradient, 1/(jkl) term (multiplied by c/(jω) per bin)
-class EdgeDelayAccumulator {
-public:
-    explicit EdgeDelayAccumulator(const FrequencyGrid& grid)
-        : n_(2 * static_cast<std::size_t>(grid.nfft)),
-          nBins_(static_cast<std::size_t>(grid.nfft) / 2 + 1),
-          fsInt_(2.0 * grid.sampleRate),
-          i0Beta_(besselI0(kKaiserBeta)),
-          p_(n_, 0.0),
-          a_(n_, 0.0),
-          b_(n_, 0.0) {}
-
-    void add(double tau, double wp, double wa, double wb) {
-        const double d = tau * fsInt_;                       // delay in internal-rate samples
-        const long long i0 = std::llround(d);
-        const double frac = d - static_cast<double>(i0);
-        const double sPi = std::sin(kPi * frac);  // shared by all taps of this impulse (see kernelTap)
-        const long long n = static_cast<long long>(n_);
-        // Taps j = ±(kHalfTaps + 1): the window half-width is kHalfTaps + 1, and sinc vanishes at that edge, so
-        // the truncated kernel is continuous in the fractional delay (no jump when i0 changes).
-        for (int j = -(kHalfTaps + 1); j <= kHalfTaps + 1; ++j) {
-            const double tap = kernelTap(j, static_cast<double>(j) - frac, sPi, i0Beta_);
-            long long idx = (i0 + j) % n;
-            if (idx < 0) idx += n;
-            const auto q = static_cast<std::size_t>(idx);
-            p_[q] += wp * tap;
-            a_[q] += wa * tap;
-            b_[q] += wb * tap;
-        }
+// Real FFT of one time-domain sequence on a grid of nfft points. Element i of `seq` is the absolute internal sample
+// base + i; it goes to sample m mod 2·nfft of the internal buffer, so the grid-independent sequence is folded onto the
+// grid. The DFT of the folded buffer is the DTFT of the unfolded sequence at the grid frequencies (e^{−j2πk(m+2nfft)/2nfft}
+// = e^{−j2πkm/2nfft}), so folding is exact. The internal FFT of length 2·nfft has the grid's bin spacing; bins k = 0..nfft/2.
+void foldTransform(const std::vector<double>& seq, long long base, std::size_t n, std::size_t nBins, std::vector<cplx>& out) {
+    std::vector<double> buf(n, 0.0);
+    const auto N = static_cast<long long>(n);
+    for (std::size_t i = 0; i < seq.size(); ++i) {
+        long long m = (base + static_cast<long long>(i)) % N;
+        if (m < 0) m += N;
+        buf[static_cast<std::size_t>(m)] += seq[i];
     }
+    std::vector<cplx> X;
+    fft::rfft(buf, X);
+    out.assign(X.begin(), X.begin() + static_cast<std::ptrdiff_t>(nBins));
+}
 
-    // Spectra on the grid bins k = 0..nfft/2 (the internal FFT of length 2·nfft has the same bin spacing).
-    void spectra(std::vector<cplx>& P, std::vector<cplx>& A, std::vector<cplx>& B) const {
-        std::vector<cplx> X;
-        fft::rfft(p_, X);
-        P.assign(X.begin(), X.begin() + static_cast<std::ptrdiff_t>(nBins_));
-        fft::rfft(a_, X);
-        A.assign(X.begin(), X.begin() + static_cast<std::ptrdiff_t>(nBins_));
-        fft::rfft(b_, X);
-        B.assign(X.begin(), X.begin() + static_cast<std::ptrdiff_t>(nBins_));
-    }
-
-private:
-    std::size_t n_;
-    std::size_t nBins_;
-    double fsInt_;
-    double i0Beta_;
-    std::vector<double> p_, a_, b_;
-};
-
-// Adds one front edge's first-order BTM contribution (MODEL §8.4) for source S and field point fp.
+// Adds one front edge's first-order BTM contribution (MODEL §8.4) for source S and field point fp, scaled by the weight
+// of the field point (the capsule quadrature weight in the summed form; 1 for a single point).
 // Weight per edge point: w = −(ν/4π) β Δz/(m l), delay (m+l)/c. The integration runs over the whole edge
 // with the midpoint rule on uniform cells; the integrand is smooth (its only structure, the earliest-arrival
 // point where τ is stationary, gives an integrable 1/√(t−τ*) onset that the z-sum resolves without
 // refinement; see the convergence test).
-void accumulateFrontEdge(const Wedge& w, const Vec3& source, const FieldPoint& fp, double step, double c,
-                         EdgeDelayAccumulator& H) {
+// The impulses go to the sequences P, A, B of EdgeDiffractionSum::Impl (see the Impl comment below).
+template <class Acc>
+void accumulateFrontEdge(const Wedge& w, const Vec3& source, const FieldPoint& fp, double step, double c, double weight,
+                         Acc& H) {
     const EdgeFrame f = makeFrame(w);
     const EdgeCoords cs = locate(f, source);
     const EdgeCoords cr = locate(f, fp.position);
@@ -287,7 +283,7 @@ void accumulateFrontEdge(const Wedge& w, const Vec3& source, const FieldPoint& f
         const double m = std::sqrt(cs.r * cs.r + dS * dS);
         const double l = std::sqrt(cr.r * cr.r + dR * dR);
         const double beta = betaAt(f.nu, t, m, l, dS, dR, cs.r, cr.r);
-        const double wt = -(f.nu / (4.0 * kPi)) * kFreeFieldSourceNorm * beta * dz / (m * l);
+        const double wt = weight * (-(f.nu / (4.0 * kPi)) * kFreeFieldSourceNorm * beta * dz / (m * l));
         const Vec3 P = f.origin + f.dir * z;
         // Gradient approximation (MODEL §8.2 form): β is treated as independent of the receiver position, so
         // the receiver factor is that of a point at the edge point. Exact as kl → ∞.
@@ -303,9 +299,10 @@ void accumulateFrontEdge(const Wedge& w, const Vec3& source, const FieldPoint& f
 // carries −ν/4π, so the product carries (+)(ν/4π)². The source normalisation enters once here, not once per stage:
 // per stage would put the rear level about 22 dB below the free monopole (open point, see the report). The factor
 // ½ is the task specification's "standard ½ factor for both edges on the same plane face". It is not derived here
-// and is checked only by the low-frequency rear level in test [rear].
+// and is checked only by the low-frequency rear level in test [rear]. `weight` scales the term as in accumulateFrontEdge.
+template <class Acc>
 void accumulateEdgePair(const Wedge& w1, const Wedge& w2, const Vec3& source, const FieldPoint& fp, double step,
-                        double c, EdgeDelayAccumulator& H) {
+                        double c, double weight, Acc& H) {
     const EdgeFrame g1 = makeFrame(w1);
     const EdgeFrame g2 = makeFrame(w2);
     const double nu = g1.nu;
@@ -349,19 +346,20 @@ void accumulateEdgePair(const Wedge& w1, const Wedge& w2, const Vec3& source, co
             const double beta1 = betaAt(nu, t1[js], mS, r12, z1 - cS1.z, z1 - c1Q2[js].z, cS1.r, c1Q2[js].r);
             // Stage 2 (edge 2): m = |Q1 − Q2| (source = Q1), l = |Q2 − R|.
             const double beta2 = betaAt(nu, t2[is], r12, l2, z2 - c2Q1[is].z, z2 - cR2.z, c2Q1[is].r, cR2.r);
-            const double wt = 0.5 * kFreeFieldSourceNorm * k0 * k0 * beta1 * beta2 * d1 * d2 / (mS * r12 * l2);
+            const double wt = weight * (0.5 * kFreeFieldSourceNorm * k0 * k0 * beta1 * beta2 * d1 * d2 / (mS * r12 * l2));
             const double mdl = fp.axis.dot(toR) / l2;
             H.add((mS + r12 + l2) / c, wt, -wt * mdl, -wt * mdl / l2);
         }
     }
 }
 
-// Writes pressure and gradient from the three histograms: p = jωρ0 G P, g = G (jωρ0 A + ρ0 c B).
-// The gradient's (1/jk) = c/(jω) factor turns the B term into ρ0 c B, finite at ω → 0 (MODEL §8.2).
-void assemble(const EdgeDelayAccumulator& H, const FrequencyGrid& grid, const Air& air, double apertureRadius,
-              std::vector<cplx>& pressure, std::vector<cplx>& gradient) {
-    std::vector<cplx> P, A, B;
-    H.spectra(P, A, B);
+// Writes pressure and gradient from the three spectra: p = jωρ0 G P, g = G (jωρ0 A + ρ0 c B).
+// The gradient's (1/jk) = c/(jω) factor turns the B term into ρ0 c B, finite at ω → 0 (MODEL §8.2). G is the grazing
+// directivity of MODEL §8.4: a function of frequency and aperture radius only, so it is evaluated once per bin for a
+// whole sum of field points, not once per point.
+void assembleSpectra(const std::vector<cplx>& P, const std::vector<cplx>& A, const std::vector<cplx>& B,
+                     const FrequencyGrid& grid, const Air& air, double apertureRadius, std::vector<cplx>& pressure,
+                     std::vector<cplx>& gradient) {
     const std::size_t nb = grid.numBins();
     pressure.assign(nb, cplx{});
     gradient.assign(nb, cplx{});
@@ -376,6 +374,125 @@ void assemble(const EdgeDelayAccumulator& H, const FrequencyGrid& grid, const Ai
 }
 
 } // namespace
+
+// ---------------------------------------------------------------- summed edge terms ----------------------
+// Time-domain state of EdgeDiffractionSum (MODEL §8.4, §8.5). Each impulse of a term deposits its kernel taps into three
+// sequences: P (weights w → pressure transfer Σ w e^{−jωτ}), A (weights −w·(m̂·l̂), the gradient's leading term) and B
+// (weights −w·(m̂·l̂)/l, the 1/(jkl) term, multiplied by c/(jω) per bin). The sequences are indexed by absolute internal
+// sample (internal rate 2·fs) and hold nothing that depends on the grid: β is frequency independent (MODEL §8.4), so the
+// deposits of every field point and capsule weight can be summed here and the grid applied once, on each pass.
+struct EdgeDiffractionSum::Impl {
+    Air air;
+    double sampleRate = 0.0;
+    double step = 0.0;     // edge cell size (MODEL §8.4): from the sample rate, air and options only
+    double fsInt = 0.0;    // internal rate 2·fs
+    double i0Beta = 0.0;   // I0(β) of the Kaiser window
+    long long base = 0;    // absolute internal sample of element 0 of the sequences
+    std::vector<double> p, a, b;
+    bool hasFront = false, hasRear = false;
+
+    // Makes the sequences cover the absolute internal samples [lo, hi] (zeros are added on either side as needed).
+    void cover(long long lo, long long hi) {
+        if (p.empty()) {
+            base = lo;
+            p.assign(static_cast<std::size_t>(hi - lo + 1), 0.0);
+            a = p;
+            b = p;
+            return;
+        }
+        if (lo < base) {
+            // Grow towards the front by at least the current length, so that impulses arriving earlier and earlier cost
+            // O(log n) moves of the sequences rather than one move each. Zeros added at the front leave the sums unchanged.
+            const long long grow = std::max(base - lo, static_cast<long long>(p.size()));
+            const auto g = static_cast<std::size_t>(grow);
+            p.insert(p.begin(), g, 0.0);
+            a.insert(a.begin(), g, 0.0);
+            b.insert(b.begin(), g, 0.0);
+            base -= grow;
+        }
+        const auto need = static_cast<std::size_t>(hi - base + 1);
+        if (need > p.size()) {
+            p.resize(need, 0.0);
+            a.resize(need, 0.0);
+            b.resize(need, 0.0);
+        }
+    }
+
+    // One impulse at delay tau (s) with weights (wp, wa, wb). The taps are the band-limited fractional-delay kernel
+    // (kernelTaps, MODEL §8.1 scheme) at 2× the grid rate; taps j = ±(kHalfTaps + 1) keep the truncated kernel continuous.
+    void add(double tau, double wp, double wa, double wb) {
+        const double d = tau * fsInt;                        // delay in internal-rate samples
+        const long long i0 = std::llround(d);
+        const double frac = d - static_cast<double>(i0);
+        const double sPi = std::sin(kPi * frac);  // shared by all taps of this impulse (see kernelTaps)
+        cover(i0 - (kHalfTaps + 1), i0 + (kHalfTaps + 1));
+        double tap[kTapCount];
+        kernelTaps(frac, sPi, i0Beta, tap);
+        for (int t = 0; t < kTapCount; ++t) {
+            const auto q = static_cast<std::size_t>(i0 + (t - (kHalfTaps + 1)) - base);
+            p[q] += wp * tap[t];
+            a[q] += wa * tap[t];
+            b[q] += wb * tap[t];
+        }
+    }
+};
+
+EdgeDiffractionSum::EdgeDiffractionSum(double sampleRate, const Air& air, const DiffractionOptions& opt)
+    : impl_(std::make_unique<Impl>()) {
+    if (!(sampleRate > 0.0)) throw std::invalid_argument("EdgeDiffractionSum: sampleRate must be positive");
+    impl_->air = air;
+    impl_->sampleRate = sampleRate;
+    impl_->step = edgeStep(sampleRate, air, opt);
+    impl_->fsInt = 2.0 * sampleRate;
+    impl_->i0Beta = besselI0(kKaiserBeta);
+}
+
+EdgeDiffractionSum::~EdgeDiffractionSum() = default;
+EdgeDiffractionSum::EdgeDiffractionSum(EdgeDiffractionSum&& other) noexcept = default;
+EdgeDiffractionSum& EdgeDiffractionSum::operator=(EdgeDiffractionSum&& other) noexcept = default;
+
+void EdgeDiffractionSum::addFrontEdges(const std::vector<Wedge>& edges, const Vec3& source, const FieldPoint& fp,
+                                       double weight) {
+    if (impl_->hasRear) throw std::logic_error("EdgeDiffractionSum: a front-edge term cannot be added to a rear sum");
+    impl_->hasFront = true;
+    for (const Wedge& w : edges) accumulateFrontEdge(w, source, fp, impl_->step, impl_->air.c, weight, *impl_);
+}
+
+void EdgeDiffractionSum::addFrontBox(const BoxShape& box, const Vec3& source, const FieldPoint& fp, double weight) {
+    std::vector<Wedge> front;  // E1–E4
+    for (const Wedge& w : boxEdges(box))
+        if (w.start.z == 0.0 && w.end.z == 0.0) front.push_back(w);
+    addFrontEdges(front, source, fp, weight);
+}
+
+void EdgeDiffractionSum::addRear(const BoxShape& box, const Vec3& source, const FieldPoint& fp, double weight) {
+    if (impl_->hasFront) throw std::logic_error("EdgeDiffractionSum: the rear term cannot be added to a front-edge sum");
+    impl_->hasRear = true;
+    const std::vector<Wedge> edges = boxEdges(box);
+    for (const Wedge& back : edges) {
+        if (!(back.start.z == -box.depth && back.end.z == -box.depth)) continue;
+        // The side face shared by this back edge: the face normal that is not ±z.
+        const Vec3 side = std::abs(back.faceNormalA.z) < 0.5 ? back.faceNormalA : back.faceNormalB;
+        for (const Wedge& front : edges) {
+            if (!(front.start.z == 0.0 && front.end.z == 0.0)) continue;
+            const bool onSameFace = front.faceNormalA.dot(side) > 0.5 || front.faceNormalB.dot(side) > 0.5;
+            if (onSameFace) accumulateEdgePair(back, front, source, fp, impl_->step, impl_->air.c, weight, *impl_);
+        }
+    }
+}
+
+void EdgeDiffractionSum::spectra(const FrequencyGrid& grid, double apertureRadius, std::vector<cplx>& pressure,
+                                 std::vector<cplx>& gradient) const {
+    if (grid.sampleRate != impl_->sampleRate)
+        throw std::invalid_argument("EdgeDiffractionSum::spectra: the grid's sample rate differs from the sum's");
+    const std::size_t n = 2 * static_cast<std::size_t>(grid.nfft);
+    const std::size_t nBins = grid.numBins();
+    std::vector<cplx> P, A, B;
+    foldTransform(impl_->p, impl_->base, n, nBins, P);
+    foldTransform(impl_->a, impl_->base, n, nBins, A);
+    foldTransform(impl_->b, impl_->base, n, nBins, B);
+    assembleSpectra(P, A, B, grid, impl_->air, apertureRadius, pressure, gradient);
+}
 
 std::vector<Wedge> boxEdges(const BoxShape& box) {
     const double W = box.width, H = box.height, D = box.depth;
@@ -400,22 +517,21 @@ std::vector<Wedge> boxEdges(const BoxShape& box) {
     };
 }
 
+// The single-point forms are one-term sums (weight 1): the same kernel, fold and grazing factor as the summed path.
 void frontEdgeDiffraction(const std::vector<Wedge>& edges, const Vec3& source, double apertureRadius,
                           const FieldPoint& fp, const FrequencyGrid& grid, const Air& air, std::vector<cplx>& pressure,
                           std::vector<cplx>& gradient, const DiffractionOptions& opt) {
-    const double step = edgeStep(grid, air, opt);
-    EdgeDelayAccumulator H(grid);
-    for (const Wedge& w : edges) accumulateFrontEdge(w, source, fp, step, air.c, H);
-    assemble(H, grid, air, apertureRadius, pressure, gradient);
+    EdgeDiffractionSum sum(grid.sampleRate, air, opt);
+    sum.addFrontEdges(edges, source, fp, 1.0);
+    sum.spectra(grid, apertureRadius, pressure, gradient);
 }
 
 void frontEdgeDiffraction(const BoxShape& box, const Vec3& source, double apertureRadius, const FieldPoint& fp,
                           const FrequencyGrid& grid, const Air& air, std::vector<cplx>& pressure,
                           std::vector<cplx>& gradient, const DiffractionOptions& opt) {
-    std::vector<Wedge> front;  // E1–E4
-    for (const Wedge& w : boxEdges(box))
-        if (w.start.z == 0.0 && w.end.z == 0.0) front.push_back(w);
-    frontEdgeDiffraction(front, source, apertureRadius, fp, grid, air, pressure, gradient, opt);
+    EdgeDiffractionSum sum(grid.sampleRate, air, opt);
+    sum.addFrontBox(box, source, fp, 1.0);
+    sum.spectra(grid, apertureRadius, pressure, gradient);
 }
 
 std::vector<Wedge> slantedFrontEdges(double width, double height, double theta) {
@@ -449,20 +565,9 @@ double btmCoefficient(double nu, double thetaS, double thetaR, double eta) {
 void rearToFrontDiffraction(const BoxShape& box, const Vec3& source, const FieldPoint& fp,
                             const FrequencyGrid& grid, const Air& air, std::vector<cplx>& pressure,
                             std::vector<cplx>& gradient, const DiffractionOptions& opt) {
-    const double step = edgeStep(grid, air, opt);
-    const std::vector<Wedge> edges = boxEdges(box);
-    EdgeDelayAccumulator H(grid);
-    for (const Wedge& back : edges) {
-        if (!(back.start.z == -box.depth && back.end.z == -box.depth)) continue;
-        // The side face shared by this back edge: the face normal that is not ±z.
-        const Vec3 side = std::abs(back.faceNormalA.z) < 0.5 ? back.faceNormalA : back.faceNormalB;
-        for (const Wedge& front : edges) {
-            if (!(front.start.z == 0.0 && front.end.z == 0.0)) continue;
-            const bool onSameFace = front.faceNormalA.dot(side) > 0.5 || front.faceNormalB.dot(side) > 0.5;
-            if (onSameFace) accumulateEdgePair(back, front, source, fp, step, air.c, H);
-        }
-    }
-    assemble(H, grid, air, 0.0, pressure, gradient);  // point source: no piston directivity
+    EdgeDiffractionSum sum(grid.sampleRate, air, opt);
+    sum.addRear(box, source, fp, 1.0);
+    sum.spectra(grid, 0.0, pressure, gradient);  // point source: no piston directivity
 }
 
 } // namespace bw::radiation
